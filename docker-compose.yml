@@ -1,0 +1,161 @@
+name: goods-keeping
+
+services:
+  # ==========================================
+  # Database Service (MySQL 8.4 LTS)
+  # Internal Docker port 3306 only (unexposed to host)
+  # ==========================================
+  goods-keeping-mysql:
+    image: mysql:8.4
+    container_name: goods-keeping-mysql
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    command: >
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-goods_keeping_db}
+      MYSQL_USER: ${MYSQL_USER:-goods_keeping_app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+    volumes:
+      - goods-keeping-mysql-data:/var/lib/mysql
+    networks:
+      - goods-keeping-network
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -u root -p$${MYSQL_ROOT_PASSWORD} || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ==========================================
+  # Centralized Backend (Fastify 5 + Prisma 6)
+  # Host port 5001 -> Container port 5000
+  # ==========================================
+  goods-keeping-backend:
+    build:
+      context: ./apps/backend
+      dockerfile: Dockerfile
+    container_name: goods-keeping-backend
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-5001}:5000"
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      PORT: 5000
+      HOST: 0.0.0.0
+      NODE_ENV: ${NODE_ENV:-production}
+      BUSINESS_FRONTEND_URL: ${BUSINESS_FRONTEND_URL:-http://localhost:3001}
+      ADMIN_FRONTEND_URL: ${ADMIN_FRONTEND_URL:-http://localhost:3002}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+      BUSINESS_COOKIE_NAME: ${BUSINESS_COOKIE_NAME:-gk_business_session}
+      ADMIN_COOKIE_NAME: ${ADMIN_COOKIE_NAME:-gk_admin_session}
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN}
+      COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
+      SESSION_SECRET: ${SESSION_SECRET}
+      COOKIE_SECRET: ${COOKIE_SECRET}
+      STORAGE_PATH: ${STORAGE_PATH:-/app/storage}
+      BACKUP_PATH: ${BACKUP_PATH:-/app/backups}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - goods-keeping-storage-data:/app/storage
+      - goods-keeping-backup-data:/app/backups
+    networks:
+      - goods-keeping-network
+    depends_on:
+      goods-keeping-mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # ==========================================
+  # Business Portal (Next.js 15 Standalone)
+  # Host port 3001 -> Container port 3000
+  # ==========================================
+  goods-keeping-business:
+    build:
+      context: ./apps/business
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:5001/api}
+    container_name: goods-keeping-business
+    restart: unless-stopped
+    ports:
+      - "${BUSINESS_PORT:-3001}:3000"
+    environment:
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      NODE_ENV: ${NODE_ENV:-production}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:5001/api}
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://goods-keeping-backend:5000/api}
+    networks:
+      - goods-keeping-network
+    depends_on:
+      goods-keeping-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+  # ==========================================
+  # Admin Portal (Next.js 15 Standalone)
+  # Host port 3002 -> Container port 3000
+  # ==========================================
+  goods-keeping-admin:
+    build:
+      context: ./apps/admin
+      additional_contexts:
+        shared-help: ./apps/business/src/shared
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:5001/api}
+    container_name: goods-keeping-admin
+    restart: unless-stopped
+    ports:
+      - "${ADMIN_PORT:-3002}:3000"
+    environment:
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+      NODE_ENV: ${NODE_ENV:-production}
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:5001/api}
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://goods-keeping-backend:5000/api}
+    networks:
+      - goods-keeping-network
+    depends_on:
+      goods-keeping-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+# ==========================================
+# Persistent Named Volumes
+# Independent of other Docker projects
+# ==========================================
+volumes:
+  goods-keeping-mysql-data:
+    name: goods-keeping-mysql-data
+  goods-keeping-storage-data:
+    name: goods-keeping-storage-data
+  goods-keeping-backup-data:
+    name: goods-keeping-backup-data
+
+# ==========================================
+# Isolated Bridge Network
+# ==========================================
+networks:
+  goods-keeping-network:
+    name: goods-keeping-network
+    driver: bridge
