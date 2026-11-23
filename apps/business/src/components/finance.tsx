@@ -22,9 +22,12 @@ type Line={id:string;category:string;partyId?:string;partyName?:string;invoiceId
 type Voucher={id:string;direction:Direction;number:number;postedOn:string;postedAt:string;updatedAt:string;accountId:string|null;destinationId?:string;reference?:string;lines:Line[];cancelledAt?:string};
 type Transaction=Line & {day:string;happened:string;voucherId:string;direction:Direction;number:number;party?:string;serial?:number;reference?:string;debitCash:string;creditCash:string;runningBalance:string};
 type Report={rows:Transaction[];totals:{count:number;received:string;paid:string;income:string;expense:string;debit:string;credit:string};balances:{opening:string;closing:string;openingAdjustments?:string;today:string;week:string;month:string};groups:{category:string;amount:string}[];pageSize:number};
+const expenseChoices=["expense","salary","rent","transport","loading","electricity","water","telephone","repairs","fuel","packaging",
+  "officeSupplies","bankCharges","commissionExpense","marketFees","warehouseRent","weighingCharges","vehicleFuel","tollParking",
+  "insurance","professionalFees","cleaningSupplies"] as const;
 const choices = {
-  IN:["customerPayment","advanceReceived","otherIncome","interestIncome","commissionIncome","discountReceived","applyCustomerAdvance","capital","loanReceived","otherReceipt"],
-  OUT:["supplierPayment","advancePaid","expense","salary","rent","transport","loading","electricity","water","telephone","repairs","fuel","packaging","officeSupplies","bankCharges","commissionExpense","discountGiven","applySupplierAdvance","loanRepayment","withdrawal","otherPayment"],
+  IN:["customerPayment","advanceReceived","otherIncome","interestIncome","commissionIncome","discountReceived","discountGiven","applyCustomerAdvance","capital","loanReceived","otherReceipt"],
+  OUT:["supplierPayment","advancePaid",...expenseChoices,"discountGiven","discountReceived","applySupplierAdvance","loanRepayment","withdrawal","otherPayment"],
   TRANSFER:["transfer"],
   OPENING:["openingDebit","openingCredit"],
 } as const;
@@ -156,6 +159,33 @@ function DueTable({direction,owner,onSelect,partyId}:{direction:"IN"|"OUT";owner
   </section>;
 }
 
+type DueParty={partyId:string;partyName:string;invoices:number;outstanding:string};
+
+function DuePartyList({owner,direction,onSelect}:{owner:boolean;direction:"IN"|"OUT";onSelect:(party:DueParty)=>void}){
+  const {t}=useLanguage(),{business,can}=useFinance(owner);
+  const [search,setSearch]=useState(""),[page,setPage]=useState(1);
+  const allowed=can(direction==="IN"?"sales:view":"purchases:view");
+  const query=useQuery({queryKey:["finance-dues",business?.id,"parties",direction,search,page],enabled:allowed&&!!business?.id,
+    queryFn:()=>get<{rows:DueParty[];count:number;total:string}>("/finance/outstanding?"+new URLSearchParams({direction,group:"party",q:search,page:String(page)}))});
+  if(!allowed)return null;
+  return <section className="entry-panel min-w-0 space-y-2 p-3">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="font-semibold">{t(direction==="IN"?"finCollectFrom":"finPayTo")}</h2>
+      <SuggestionInput scope={direction==="IN"?"customer":"supplier"} className={control+" max-w-64"} type="search" aria-label={t("search")} value={search}
+        onChange={event=>{setSearch(event.target.value);setPage(1);}}/>
+    </div>
+    <div className="invoice-scroll"><table className="invoice-grid whitespace-nowrap">
+      <thead><tr>{(["partyName","finPending","finOutstanding","actions"] as const).map(key=><th key={key}>{t(key)}</th>)}</tr></thead>
+      <tbody>{query.data?.rows.map(party=><tr key={party.partyId}><td>{party.partyName}</td><td className="text-end">{party.invoices}</td>
+        <td className="text-end">{money(party.outstanding)}</td><td><button type="button" className={button} onClick={()=>onSelect(party)}>{t(direction==="IN"?"finCollect":"finPay")}</button></td></tr>)}
+        {!query.data?.rows.length&&<tr><td colSpan={4}>{t(query.isPending?"ledgerLoading":query.isError?"ledgerLoadError":"ledgerEmpty")}</td></tr>}
+      </tbody>
+      {query.data&&<tfoot><tr><th colSpan={2}>{t("invoiceTotal")}</th><td className="text-end font-semibold">{money(query.data.total)}</td><td>—</td></tr></tfoot>}
+    </table></div>
+    {query.data&&<Pager page={page} count={query.data.count} size={20} go={setPage}/>}
+  </section>;
+}
+
 export function FinanceEntry({owner,direction}:{owner:boolean;direction:Direction}){
   const {t}=useLanguage();
   const {business,base,can}=useFinance(owner);
@@ -244,6 +274,45 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
       invoiceId:d.invoiceId,invoiceSerial:d.serial,outstanding:d.outstanding,amount:(remaining(d)/100).toFixed(2)}]);
     setDirty(true);
   };
+  const paymentCategory=direction==="IN"?"customerPayment":"supplierPayment";
+  const deductionCategory=direction==="IN"?"discountGiven":"discountReceived";
+  const showDeduction=normallyCash&&active?.category===paymentCategory;
+  const matchingDeduction=(due:Due)=>lines.find(row=>row.invoiceId===due.invoiceId&&row.partyId===due.partyId&&row.category===deductionCategory);
+  function setDeduction(due:Due,payment:Line,value:string){
+    const existing=matchingDeduction(due);
+    const amount=cents(value);
+    if(!/^\d{0,12}(?:\.\d{0,2})?$/.test(value))return;
+    const unrelated=allocated(due,payment.id)-cents(existing?.amount);
+    const maximum=Math.max(0,cents(due.outstanding)-unrelated);
+    if(amount>maximum){setIssue("finTooMuch");return;}
+    if(!existing&&value&&lines.length>=40){setIssue("finAllocationLimit");return;}
+    setIssue(undefined);setDirty(true);
+    setLines(current=>{
+      const updated=current.filter(row=>row.id!==existing?.id).map(row=>row.id===payment.id&&cents(row.amount)>maximum-amount?
+        {...row,amount:((maximum-amount)/100).toFixed(2)}:row);
+      if(value)updated.push(existing?{...existing,amount:value}:{
+        ...newLine(),category:deductionCategory,mode:null,partyId:due.partyId,partyName:due.partyName,invoiceId:due.invoiceId,
+        invoiceSerial:due.serial,outstanding:due.outstanding,amount:value,
+      });
+      return updated;
+    });
+  }
+
+  function chooseDueParty(party:DueParty){
+    const alreadySelected=lines.find(row=>row.category===paymentCategory&&row.partyId===party.partyId);
+    if(alreadySelected){
+      setActiveId(alreadySelected.id);setAllocationPage(1);
+      document.getElementById("finance-allocation-anchor")?.scrollIntoView({block:"nearest"});
+      return;
+    }
+    const reusable=lines.find(row=>row.category===paymentCategory&&!row.invoiceId&&!row.amount&&!row.particulars&&!row.note);
+    if(!reusable&&lines.length>=40){setIssue("finAllocationLimit");return;}
+    const row={...(reusable??newLine()),category:paymentCategory,partyId:party.partyId,partyName:party.partyName};
+    setLines(current=>reusable?current.map(item=>item.id===reusable.id?row:item):[...current,row]);
+    setActiveId(row.id);setAllocationPage(1);setDirty(true);
+    document.getElementById("finance-allocation-anchor")?.scrollIntoView({block:"nearest"});
+  }
+
   const clearAllocations=()=>{
     if(!active)return;
     setLines([...lines.filter(row=>!inScope(row)),{...active,invoiceId:undefined,invoiceSerial:undefined,outstanding:undefined,amount:""}]);
@@ -297,24 +366,30 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
   };
   async function save(event:FormEvent<HTMLFormElement>){
     event.preventDefault();if(busy||saved||selecting)return;
+    const voucherLines=lines.filter(row=>{
+      if(!row.invoiceId)return true;
+      if(row.category===deductionCategory&&(!row.amount||/^0+(?:\.0+)?$/.test(row.amount)))return false;
+      return !(row.category===paymentCategory&&/^0+(?:\.0+)?$/.test(row.amount)&&lines.some(deduction=>
+        deduction.category===deductionCategory&&deduction.invoiceId===row.invoiceId&&deduction.partyId===row.partyId&&cents(deduction.amount)>0));
+    });
     setIssue(undefined);
-    if (lines.some(row=>isSettlement(row.category)&&(!row.invoiceId||!row.partyId)) ||
-      (!effectiveAccount && (direction==="OPENING" || lines.some(row=>!isDiscount(row.category)))) ||
+    if (!voucherLines.length || voucherLines.some(row=>isSettlement(row.category)&&(!row.invoiceId||!row.partyId)) ||
+      (!effectiveAccount && (direction==="OPENING" || voucherLines.some(row=>!isDiscount(row.category)))) ||
       (direction==="TRANSFER" && (!destination || destination===effectiveAccount))) {setIssue("finInvalid");return;}
-    if(lines.some(row=>!/^[0-9]{1,12}(\.[0-9]{1,2})?$/.test(row.amount)||Number(row.amount)<=0)){
+    if(voucherLines.some(row=>!/^[0-9]{1,12}(\.[0-9]{1,2})?$/.test(row.amount)||Number(row.amount)<=0)){
       setIssue("finAmountCheck");return;
     }
-    if (lines.some(row=>{
+    if (voucherLines.some(row=>{
       const bound=allocation.data?.rows.find(d=>d.invoiceId===row.invoiceId&&d.partyId===row.partyId)?.outstanding??row.outstanding;
       return bound!==undefined&&lines.reduce((sum,x)=>x.partyId===row.partyId&&x.invoiceId===row.invoiceId?sum+cents(x.amount):sum,0)>cents(bound);
     })) {setIssue("finTooMuch");return;}
-    if (normallyCash&&!existing&&!reference.trim()&&lines.some(row=>!isDiscount(row.category)&&["bankTransfer","upi","cheque"].includes(row.mode??""))) {setIssue("finReferenceRequired");return;}
+    if (normallyCash&&!existing&&!reference.trim()&&voucherLines.some(row=>!isDiscount(row.category)&&["bankTransfer","upi","cheque"].includes(row.mode??""))) {setIssue("finReferenceRequired");return;}
     const saveNew=(event.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="new";
     setBusy(true);
     try{
       const result=await get<Voucher>("/finance/vouchers"+(existing?"/"+existing.id:""),{method:existing?"PATCH":"POST",body:JSON.stringify({
         requestId:request,direction,accountId:effectiveAccount||null,destinationId:destination||null,date,reference,expectedUpdatedAt:existing?.updatedAt,
-        lines:lines.map(row=>({...row,mode:isDiscount(row.category)||direction==="OPENING"?null:direction==="TRANSFER"?(selected?.kind==="CASH"?"cash":"bankTransfer"):
+        lines:voucherLines.map(row=>({...row,mode:isDiscount(row.category)||direction==="OPENING"?null:direction==="TRANSFER"?(selected?.kind==="CASH"?"cash":"bankTransfer"):
           row.mode})),
       })});
       for(const key of ["finance-report","finance-dues","finance-invoice-options","finance-parties","finance-prefill","party-ledger","party-ledger-profile","party-ledger-directory","finance-voucher"])void cache.invalidateQueries({queryKey:[key]});
@@ -322,6 +397,10 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
       else setSaved(result);
     }catch(error){setIssue(error instanceof ApiError&&error.statusCode===422&&/outstanding/.test(error.message)?"finTooMuch":"finInvalid");}finally{setBusy(false); }
   }
+  const partyLines=lines.filter(row=>row.partyId===selectedParty&&row.invoiceId&&sideOf(direction,row.category)===activeSide);
+  const sumLines=(items:Line[])=>items.reduce((sum,line)=>sum+cents(line.amount),0);
+  const partyCash=sumLines(partyLines.filter(line=>!isDiscount(line.category)));
+  const partyCredits=sumLines(partyLines.filter(line=>isDiscount(line.category)));
   const stamp=existing?new Date(existing.postedAt):new Date();
   const dateOnly=new Date(date+"T00:00:00Z");
   const titles:Message[]=["serial","finCategory","partyName","ledgerInvoice","finParticulars","finMode","amount","note","actions"];
@@ -339,6 +418,7 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
         <label>{t("finReference")}<input className={control} value={reference} maxLength={120} onChange={e=>setReference(e.target.value)}/></label>
       </fieldset>
       {due&&!dirty&&<button type="button" className={button+" m-2"} onClick={()=>pick(due)}>{t(direction==="IN"?"finCollect":"finPay")} · #{due.serial} · {due.partyName}</button>}
+      <div id="finance-allocation-anchor" className="scroll-mt-64"/>
       {active&&selectedParty&&isSettlement(active.category)&&!saved&&<section className="mx-3 mb-3 rounded-md border border-blue-100" aria-label={t("finAllocate")}>
         <div className="flex flex-wrap gap-x-5 gap-y-2 p-3 text-xs">
           <div><h2 className="font-semibold text-sm">{allocation.data?.party?.name??active.partyName}</h2><span>{allocation.data?.party?.mobile??"—"}</span></div>
@@ -357,7 +437,7 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
           </div>
           <div className="invoice-scroll" role="region" aria-label={t("finAllocate")} tabIndex={0}>
             <table className="invoice-grid goods-ledger-grid whitespace-nowrap">
-              <thead><tr>{(["date","ledgerInvoice","amount",activeSide==="IN"?"finReceived":"finPaid","finCredits","finOutstanding","actions","finRemaining"] as Message[]).map((key,i)=>
+              <thead><tr>{(["date","ledgerInvoice","amount",activeSide==="IN"?"finReceived":"finPaid","finCredits","finOutstanding","actions",...(showDeduction?["finDeduction"]:[]),"finRemaining"] as Message[]).map((key,i)=>
                 <th scope="col" className={i>=2&&i!==6?"text-end":"text-start"} key={key}>{t(key)}</th>)}</tr></thead>
               <tbody>{allocation.data?.rows.map(d=>{
                 const row=lines.find(x=>inScope(x)&&x.invoiceId===d.invoiceId);
@@ -372,10 +452,19 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
                       aria-label={t("amount")+" #"+d.serial+" · "+d.date.slice(0,10)} onChange={e=>change(row.id,{amount:e.target.value})}/>:
                       <button type="button" className={link+" text-xs"} disabled={d.date.slice(0,10)>date||left<=0} onClick={()=>toggleInvoice(d)}>{t(activeSide==="IN"?"finCollect":"finPay")}</button>}
                   </div></td>
+                  {showDeduction&&<td>{row&&<input className={control+" max-w-28 text-end"} inputMode="decimal"
+                    aria-label={t("finDeduction")+" #"+d.serial} value={matchingDeduction(d)?.amount??""}
+                    onChange={event=>setDeduction(d,row,event.target.value)}/>}</td>}
                   <td className={"text-end tabular-nums "+(left<0?negative:"")}>{money(left/100)}</td>
                 </tr>;
               })}
-              {!allocation.data?.rows.length&&<tr><td colSpan={8} className="text-center" role="status">{t(allocation.isError?"ledgerLoadError":allocation.isPending?"ledgerLoading":"ledgerEmpty")}</td></tr>}</tbody>
+              {!allocation.data?.rows.length&&<tr><td colSpan={showDeduction?9:8} className="text-center" role="status">{t(allocation.isError?"ledgerLoadError":allocation.isPending?"ledgerLoading":"ledgerEmpty")}</td></tr>}</tbody>
+              {allocation.data&&<tfoot><tr><th colSpan={5}>{t("invoiceTotal")}</th>
+                <td className="text-end">{money(allocation.data.total)}</td>
+                <td className="text-end">{money(partyCash/100)}</td>
+                {showDeduction&&<td className="text-end">{money(partyCredits/100)}</td>}
+                <td className="text-end">{money((cents(allocation.data.total)-partyCash-partyCredits)/100)}</td>
+              </tr></tfoot>}
             </table>
           </div>
           {allocation.data&&<Pager page={allocationPage} count={allocation.data.count} size={20} go={setAllocationPage}/>}
@@ -391,7 +480,8 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
             const partyLabel=!restricted?"partyName":side==="IN"?"CUSTOMER":"SUPPLIER";
             return <tr className="invoice-item" key={row.id}><th scope="row">{i+1}</th>
               <td><select className={control} aria-label={t("finCategory")} value={row.category} onChange={e=>{change(row.id,{category:e.target.value,partyId:undefined,partyName:undefined,invoiceId:undefined,invoiceSerial:undefined,outstanding:undefined,amount:row.invoiceId?"":row.amount});setActiveId(row.id);setAllocationPage(1);}}>
-                {choices[direction].map(c=><option key={c} value={c}>{t(c)}</option>)}</select></td>
+                {choices[direction].filter(c=>direction!=="OUT"||!(expenseChoices as readonly string[]).includes(c)).map(c=><option key={c} value={c}>{t(c)}</option>)}
+                {direction==="OUT"&&<optgroup label={t("finExpenseTypes")}>{expenseChoices.map(c=><option key={c} value={c}>{t(c)}</option>)}</optgroup>}</select></td>
               <td>{normallyCash?<><PartyPicker owner={owner} value={row.partyName??""} direction={restricted?side:undefined} label={partyLabel} onChange={(name,id)=>{change(row.id,{partyName:name,partyId:id,invoiceId:undefined,invoiceSerial:undefined,outstanding:undefined,amount:row.invoiceId?"":row.amount});setActiveId(row.id);setAllocationPage(1);}}/>
                 {row.partyId&&isSettlement(row.category)&&<button type="button" className={link+" text-xs"} onClick={()=>{setActiveId(row.id);setAllocationPage(1);}}>{t("finAllocate")}</button>}</>:"—"}</td>
               <td>{isSettlement(row.category)?<InvoicePicker owner={owner} direction={side} party={row.partyId} editing={existing?.id} choose={d=>pick(d,row.id)} serial={row.invoiceSerial} invoiceId={row.invoiceId}/>:"—"}</td>
@@ -419,8 +509,9 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
         {saved&&!existing&&<button type="button" className={button} onClick={()=>{setSaved(undefined);setLines([newLine()]);setRequest(crypto.randomUUID());setReference("");setDirty(false);setActiveId(undefined);}}>{t("invoiceSaveNew")}</button>}
         {!saved&&<button type="submit" className={button+" entry-button-primary"} disabled={busy}>{t(busy?"saving":"save")}</button>}
       </footer>
+      {normallyCash&&<p className="px-3 pb-3 text-sm font-semibold">{t("finCashTotal")} {money(sumLines(lines.filter(line=>!isDiscount(line.category)))/100)} · {t("finDeductionTotal")} {money(sumLines(lines.filter(line=>isDiscount(line.category)))/100)}</p>}
     </form>
-    {normallyCash&&!existing&&!selectedParty&&<DueTable owner={owner} direction={direction} onSelect={d=>{if(!saved&&lines.length<40)pick(d);}}/>}
+    {normallyCash&&!existing&&!saved&&<DuePartyList owner={owner} direction={direction} onSelect={chooseDueParty}/>}
   </main>;
 }
 

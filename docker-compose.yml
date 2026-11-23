@@ -57,6 +57,7 @@ services:
       SESSION_SECRET: ${SESSION_SECRET}
       COOKIE_SECRET: ${COOKIE_SECRET}
       STORAGE_PATH: ${STORAGE_PATH:-/app/storage}
+      BACKUP_PORTABILITY_KEY: ${BACKUP_PORTABILITY_KEY:-}
       BACKUP_PATH: ${BACKUP_PATH:-/app/backups}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:

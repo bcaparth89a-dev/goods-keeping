@@ -12,6 +12,9 @@ datasource db {
 }
 
 model Business {
+  bulkSaleJobs BulkSaleJob[]
+  saleInvoiceCounter Int @default(0) @map("sale_invoice_counter")
+  purchaseInvoiceCounter Int @default(0) @map("purchase_invoice_counter")
   balanceItems BalanceItem[]
   id                 String    @id @default(uuid()) @db.VarChar(36)
   name               String    @db.VarChar(255)
@@ -278,6 +281,10 @@ model PurchaseInvoice {
   requestId String? @map("request_id") @db.VarChar(36)
   inventoryLots InventoryLot[]
 
+  invoiceNumber String? @map("invoice_number") @db.VarChar(90)
+  invoiceRevision String @default("") @map("invoice_revision") @db.VarChar(36)
+
+  @@unique([businessId, invoiceNumber, invoiceRevision], map: "purchase_billing_number_uq")
   @@unique([businessId, requestId])
 
   @@index([businessId, invoiceDate])
@@ -360,6 +367,10 @@ model SalesInvoice {
   requestId String? @map("request_id") @db.VarChar(36)
   inventoryAllocations InventoryAllocation[]
 
+  invoiceNumber String? @map("invoice_number") @db.VarChar(90)
+  invoiceRevision String @default("") @map("invoice_revision") @db.VarChar(36)
+
+  @@unique([businessId, invoiceNumber, invoiceRevision], map: "sales_billing_number_uq")
   @@unique([businessId, requestId])
 
   @@index([businessId, invoiceDate])
@@ -707,4 +718,21 @@ model FinanceRequest {
 
   @@id([businessId, requestId])
   @@map("finance_requests")
+}
+model BulkSaleJob {
+  businessId String @map("business_id") @db.VarChar(36)
+  requestId String @map("request_id") @db.VarChar(36)
+  actorId String @map("actor_id") @db.VarChar(36)
+  payload Json
+  results Json
+  status String @default("PENDING") @db.VarChar(16)
+  cursor Int @default(0)
+  leaseId String? @map("lease_id") @db.VarChar(36)
+  leaseUntil DateTime? @map("lease_until")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  business Business @relation(fields: [businessId], references: [id], onDelete: Restrict, map: "bulk_sale_jobs_business_fk")
+  @@id([businessId, requestId])
+  @@index([status, leaseUntil, createdAt], map: "bulk_sale_jobs_worker_idx")
+  @@map("bulk_sale_jobs")
 }

@@ -102,6 +102,10 @@ export interface PurchaseInvoice {
   id: string;
   businessId: string;
   serialNumber: number;
+  invoiceNumber?: string | null;
+  received?: string;
+  settlementCredits?: string;
+  balanceDue?: string;
   invoiceDate: string;
   dayName: string;
   createdTimestamp: string;

@@ -109,6 +109,8 @@ export function BusinessNavbar({ user, business }: NavbarProps) {
   const ownerTabs = [
     {href:base+"/partners",match:"/partners",label:"teamPartners",help:"teamPartners",Icon:Users},
     {href:base+"/activities",match:"/activities",label:"teamActivity",help:"teamActivity",Icon:FileSpreadsheet},
+    {href:base+"/setup",match:"/setup",label:"businessSetup",help:"businessSetup",Icon:Boxes},
+    {href:base+"/backup",match:"/backup",label:"businessBackup",help:"businessBackup",Icon:FileSpreadsheet},
     {href:base+"/permissions",match:"/permissions",label:"teamTabs",help:"teamTabs",Icon:Users},
   ] as const;
   const profileTab = {href:base+"/profile",match:"/profile",label:"teamProfile",help:"teamProfile",Icon:Users} as const;

@@ -16,12 +16,12 @@ const stateCodes = [
 ] as const;
 const name = z.string().trim().min(1).max(160);
 const optionalText = z.string().trim().max(2000).nullish();
-const goodSchema = z.object({
+export const goodSchema = z.object({
   name,
   unit: z.enum(["CRATE", "BOX", ""]).nullish(),
   note: optionalText,
 }).transform((input) => ({ ...input, kind: "goods" as const }));
-const contactSchema = z.object({
+export const contactSchema = z.object({
   name,
   type: z.enum(["CUSTOMER", "SUPPLIER", "BOTH", ""]).nullish(),
   note: optionalText,
@@ -38,7 +38,7 @@ const listQuery = z.object({
 const recordId = z.string().uuid();
 const lookupQuery = listQuery.pick({ search: true }).extend({ kind: z.enum(["goods", "contacts"]).optional() });
 
-async function nextSerial(tx: Prisma.TransactionClient, businessId: string, kind: MasterKind) {
+export async function nextSerial(tx: Prisma.TransactionClient, businessId: string, kind: MasterKind) {
   const counter = await tx.masterSerial.upsert({
     where: { businessId_kind: { businessId, kind } },
     create: { businessId, kind, lastNumber: 1 },

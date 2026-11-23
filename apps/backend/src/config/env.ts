@@ -27,6 +27,7 @@ const envSchema = z.object({
   SESSION_SECRET: z.string().min(16).default("goods_keeping_super_secure_random_session_secret_for_development_purposes_only"),
   COOKIE_SECRET: z.string().min(16).default("goods_keeping_cookie_secret_key_needs_to_be_at_least_32_characters_long"),
   STORAGE_PATH: z.string().default("./storage"),
+  BACKUP_PORTABILITY_KEY: z.preprocess(value => value === "" ? undefined : value, z.string().regex(/^[a-fA-F0-9]{64}$/).optional()),
   BACKUP_PATH: z.string().default("./backups"),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
 });

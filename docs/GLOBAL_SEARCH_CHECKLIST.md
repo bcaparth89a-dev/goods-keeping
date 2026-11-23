@@ -17,6 +17,8 @@ New authenticated pages inherit the portal keyboard controls. When adding a modu
 | business | `/owner/aavak` | Party and invoice autocomplete and outstanding invoice search |
 | business | `/owner/aavak-report` | Receipt recommendations and date, party and account filters |
 | business | `/owner/activities` | Activity search and existing filters |
+| business | `/owner/backup` | Owner archive creation, verification, and activity history |
+| business | `/owner/setup` | Owner migration wizard and editable import tables |
 | business | `/owner/balance-items` | Source lookup, invoice and lot suggestions, and date presets |
 | business | `/owner/carates` | Contact, goods and transaction suggestions with date presets |
 | business | `/owner/contacts` | Contact suggestions and role filters |

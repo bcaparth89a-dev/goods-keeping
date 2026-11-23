@@ -16,12 +16,12 @@ const history = z.object({ page, search: term, from: day, to: day, kind: z.enum(
   sort: z.enum(["newest", "oldest"]).default("newest"), limit: z.coerce.number().int().min(1).max(1000).default(20), lines: z.enum(["yes", "no"]).default("yes") });
 const view = requirePermission("contacts:view");
 type Access = { purchases: boolean; sales: boolean; waste: boolean };
-type Movement = { id: string; kind: "purchase" | "sale" | "waste"; date: Date; serial: number;
+type Movement = { id: string; kind: "purchase" | "sale" | "waste"; date: Date; serial: number; invoiceNumber: string | null;
   status: string; goods: string | null; gross: Prisma.Decimal; lessAmount: Prisma.Decimal; net: Prisma.Decimal; invoiceId: string | null;
   quantity: Prisma.Decimal | null; weight: Prisma.Decimal | null; rate: Prisma.Decimal | null; basis: string | null; reason: string | null; lotId: string | null };
 type Summary = { purchase: string | null; sale: string | null; waste: string | null };
 const money = (value?: Prisma.Decimal | null) => value?.toString() ?? "0";
-const empty = Prisma.sql`SELECT NULL id, NULL kind, NULL date, NULL createdAt, NULL matchedGoods, NULL serial, NULL status, NULL goods, NULL gross, NULL lessAmount, NULL net,
+const empty = Prisma.sql`SELECT NULL id, NULL kind, NULL date, NULL createdAt, NULL matchedGoods, NULL serial, NULL invoiceNumber, NULL status, NULL goods, NULL gross, NULL lessAmount, NULL net,
   NULL invoiceId, NULL quantity, NULL weight, NULL rate, NULL basis, NULL reason, NULL lotId WHERE FALSE`;
 
 function invoiceRows(kind: "purchase" | "sale", business: string, contact: string, goodsPattern: string) {
@@ -29,13 +29,13 @@ function invoiceRows(kind: "purchase" | "sale", business: string, contact: strin
   const lines = kind === "purchase" ? Prisma.sql`purchase_invoice_lines` : Prisma.sql`sales_invoice_lines`;
   const relation = kind === "purchase" ? Prisma.sql`l.purchase_invoice_id` : Prisma.sql`l.sales_invoice_id`;
   return Prisma.sql`
-    SELECT i.id, ${kind} kind, i.invoice_date date, i.created_at createdAt, MAX(l.item_name LIKE ${goodsPattern}) matchedGoods, i.serial_number serial, i.status,
+    SELECT i.id, ${kind} kind, i.invoice_date date, i.created_at createdAt, MAX(l.item_name LIKE ${goodsPattern}) matchedGoods, i.serial_number serial, i.invoice_number invoiceNumber, i.status,
       GROUP_CONCAT(DISTINCT l.item_name ORDER BY l.item_name SEPARATOR ', ') goods,
       COALESCE(SUM(l.amount), i.total_amount) gross, COALESCE(SUM(l.less), i.total_less) lessAmount,
       COALESCE(SUM(l.amount - l.less), i.net_amount) net, i.id invoiceId, NULL quantity, NULL weight, NULL rate, NULL basis, NULL reason, NULL lotId
     FROM ${invoices} i LEFT JOIN ${lines} l ON ${relation} = i.id AND l.business_id = i.business_id
     WHERE i.business_id = ${business} AND COALESCE(l.contact_id, i.contact_id) = ${contact}
-    GROUP BY i.id, i.invoice_date, i.created_at, i.serial_number, i.status, i.total_amount, i.total_less, i.net_amount`;
+    GROUP BY i.id, i.invoice_date, i.created_at, i.serial_number, i.invoice_number, i.status, i.total_amount, i.total_less, i.net_amount`;
 }
 
 function movements(access: Access, business: string, contact: string, goodsPattern: string) {
@@ -43,7 +43,7 @@ function movements(access: Access, business: string, contact: string, goodsPatte
   if (access.purchases) queries.push(invoiceRows("purchase", business, contact, goodsPattern));
   if (access.sales) queries.push(invoiceRows("sale", business, contact, goodsPattern));
   if (access.waste) queries.push(Prisma.sql`
-    SELECT b.id, 'waste' kind, b.recorded_date date, b.created_at createdAt, l.item_name LIKE ${goodsPattern} matchedGoods, b.serial_number serial, IF(b.cancelled_at IS NULL, 'COMPLETED', 'CANCELLED') status, l.item_name goods,
+    SELECT b.id, 'waste' kind, b.recorded_date date, b.created_at createdAt, l.item_name LIKE ${goodsPattern} matchedGoods, b.serial_number serial, NULL invoiceNumber, IF(b.cancelled_at IS NULL, 'COMPLETED', 'CANCELLED') status, l.item_name goods,
       b.loss gross, 0 lessAmount, b.loss net, b.purchase_invoice_id invoiceId, b.quantity, b.weight, b.rate, b.per basis, b.reason, b.lot_id lotId
     FROM balance_items b JOIN purchase_invoice_lines l ON l.id = b.purchase_line_id AND l.business_id = b.business_id
     WHERE b.business_id = ${business} AND b.supplier_id = ${contact}`);
@@ -117,7 +117,7 @@ export async function partyLedgerRoutes(app: FastifyInstance) {
       ${f.kind !== "all" ? Prisma.sql`AND kind = ${f.kind}` : Prisma.empty}
       ${f.from ? Prisma.sql`AND date >= ${f.from}` : Prisma.empty}
       ${f.to ? Prisma.sql`AND date <= ${f.to}` : Prisma.empty}
-      ${f.search ? Prisma.sql`AND (matchedGoods OR reason LIKE ${pattern} OR CAST(serial AS CHAR) = ${voucher!} OR id = ${f.search})` : Prisma.empty}`;
+      ${f.search ? Prisma.sql`AND (matchedGoods OR invoiceNumber LIKE ${pattern} OR reason LIKE ${pattern} OR CAST(serial AS CHAR) = ${voucher!} OR id = ${f.search})` : Prisma.empty}`;
     const summarize = (filter: Prisma.Sql) => prisma.$queryRaw<Array<{ kind: string; amount: Prisma.Decimal }>>`
       SELECT kind, SUM(net) amount FROM (${source}) events WHERE status = 'COMPLETED' AND (${filter}) GROUP BY kind`;
     const order = f.sort === "oldest" ? Prisma.sql`date ASC, createdAt ASC, kind ASC, id ASC` : Prisma.sql`date DESC, createdAt DESC, kind ASC, id DESC`;
@@ -167,7 +167,7 @@ export async function partyLedgerRoutes(app: FastifyInstance) {
     const [receivable,payable,received,paid]=await Promise.all([dues("IN",access.sales),dues("OUT",access.purchases),cash("IN"),cash("OUT")]);
     return sendSuccess(reply, { contact, access, finance:accounting ? {receivable,payable,received,paid} : null, overall: summary(overall), period: summary(period),
       events: events.map(item => ({
-        id: item.id, kind: item.kind, date: item.date, serial: Number(item.serial), status: item.status, goods: item.goods,
+        id: item.id, kind: item.kind, date: item.date, serial: Number(item.serial), invoiceNumber: item.invoiceNumber, status: item.status, goods: item.goods,
         gross: money(item.gross), lessAmount: money(item.lessAmount), net: money(item.net), invoiceId: item.invoiceId,
         quantity: item.quantity?.toString() ?? null, weight: item.weight?.toString() ?? null, rate: item.rate?.toString() ?? null,
         basis: item.basis, reason: item.reason, lotId: item.lotId, lines: lines.get(item.id) ?? [],

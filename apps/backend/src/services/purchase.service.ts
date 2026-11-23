@@ -4,6 +4,7 @@ import { prisma } from "../config/database.js";
 import { syncSaleCarates } from "./carate.service.js";
 import { Prisma } from "@prisma/client";
 import { NotFoundError, ValidationError, ForbiddenTenantError } from "../utils/errors.js";
+import { duesSource } from "./finance.service.js";
 import { recordActivity } from "./activity.service.js";
 import type {
   CreatePurchaseInvoiceInput,
@@ -48,6 +49,7 @@ export interface PurchaseInvoiceContext {
   actorName: string;
   actorRole: string;
   canOverrideSaleRate?: boolean;
+  saleSessionAt?: Date;
   ipAddress?: string;
   userAgent?: string;
 }
@@ -75,7 +77,7 @@ export class PurchaseService {
     }
 
     const now = new Date();
-    const invoiceDate = this.module === "sales" || !input.invoiceDate ? now : new Date(input.invoiceDate);
+    const invoiceDate = this.module === "sales" ? ctx.saleSessionAt ?? now : !input.invoiceDate ? now : new Date(input.invoiceDate);
     let serialNumber = this.module === "sales" ? calculateDayOfYear(invoiceDate) : input.serialNumber || calculateDayOfYear(invoiceDate);
     let dayName = this.module === "sales" ? calculateDayName(invoiceDate) : input.dayName || calculateDayName(invoiceDate);
     const indiaDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "numeric", day: "numeric" }).formatToParts(invoiceDate);
@@ -113,13 +115,17 @@ export class PurchaseService {
         const include = { lines: { orderBy: { rowNumber: "asc" as const } } };
         const existing = this.module === "sales" ? await tx.salesInvoice.findUnique({ where: existingWhere, include })
           : await tx.purchaseInvoice.findUnique({ where: existingWhere, include });
-        if (existing) { replayed = true; return existing; }
+        if (existing) {
+          if (existing.replacesId !== (replacesId ?? null)) throw new ValidationError("This save request belongs to another invoice operation.");
+          replayed = true;
+          return existing;
+        }
       }
       if (input.status !== "COMPLETED" || input.items.some((item) => !item.goodId || !item.contactId)) {
         throw new ValidationError("Select saved goods and a saved supplier or customer for every completed invoice line.");
       }
       if (replacesId && this.module !== "sales") throw new ValidationError("Use the purchase update endpoint to edit an existing purchase.");
-      let originalSale: { id: string; invoiceDate: Date; createdTimestamp: Date } | undefined;
+      let originalSale: { id: string; invoiceDate: Date; createdTimestamp: Date; invoiceNumber: string | null } | undefined;
       if (replacesId) {
         const where = { id: replacesId, businessId, status: "COMPLETED" };
         const original = this.module === "sales" ? await tx.salesInvoice.findUnique({ where }) : await tx.purchaseInvoice.findUnique({ where });
@@ -147,6 +153,27 @@ export class PurchaseService {
         throw new ValidationError("A selected item or contact is no longer available. Please select it again.");
       }
       const contactId = contactIds.length === 1 && input.items.every((item) => item.contactId === contactIds[0]) ? contactIds[0] : undefined;
+      if (this.module === "sales" && (!originalSale || originalSale.invoiceNumber) && contactIds.length !== 1) {
+        throw new ValidationError("A sale invoice must contain entries for one customer. Start a new billing session for another customer.");
+      }
+      let invoiceNumber = originalSale?.invoiceNumber ?? null;
+      if (!originalSale) {
+        const isSale = this.module === "sales";
+        const field = isSale ? "saleInvoiceCounter" : "purchaseInvoiceCounter";
+        do {
+          const business = await tx.business.update({
+            where: { id: businessId },
+            data: { [field]: { increment: 1 } },
+            select: { code: true, saleInvoiceCounter: true, purchaseInvoiceCounter: true },
+          });
+          const code = business.code.trim().replace(/[^a-zA-Z0-9-]+/g, "-").toUpperCase() || businessId;
+          invoiceNumber = [code, isSale ? "SALE" : "PURCHASE", storedDate.getUTCFullYear(), business[field]].join("-");
+          const where = { businessId_invoiceNumber_invoiceRevision: { businessId, invoiceNumber, invoiceRevision: "" } };
+          const matched = isSale ? await tx.salesInvoice.findUnique({ where, select: { id: true } })
+            : await tx.purchaseInvoice.findUnique({ where, select: { id: true } });
+          if (!matched) break;
+        } while (true);
+      }
       const lines = processedLines.map((line, index) => {
         const item = input.items[index];
         const good = goodById.get(item.goodId!)!;
@@ -214,6 +241,8 @@ export class PurchaseService {
           businessId,
           contactId,
           serialNumber,
+          invoiceNumber,
+          invoiceRevision: replacesId ?? "",
           invoiceDate: storedDate,
           dayName,
           createdByUserId: userId,
@@ -230,7 +259,7 @@ export class PurchaseService {
           status: input.status || "COMPLETED",
           requestId: input.requestId,
           replacesId,
-          ...(originalSale && { createdTimestamp: originalSale.createdTimestamp }),
+          createdTimestamp: originalSale?.createdTimestamp ?? ctx.saleSessionAt,
           lines: { create: invoiceLines },
         },
         include: {
@@ -338,6 +367,8 @@ export class PurchaseService {
       } : undefined,
       OR: search ? [
         { dayName: { contains: search } },
+        { invoiceNumber: { contains: search.trim() } },
+        ...(/^#?\d{1,3}$/.test(search.trim()) ? [{ serialNumber: Number(search.trim().replace("#", "")) }] : []),
         { lines: { some: { OR: [
           { customerName: { contains: search } },
           { itemName: { contains: search } },
@@ -391,8 +422,9 @@ export class PurchaseService {
           orderBy: { rowNumber: "asc" },
         },
         replacedBy: { select: { id: true } },
+        contact: { select: { name: true, address: true, mobile: true, state: true } },
         business: {
-          select: { id: true, name: true, code: true, address: true, phone: true },
+          select: { id: true, name: true, code: true, address: true, phone: true, email: true },
         },
         createdByUser: {
           select: { id: true, name: true, email: true },
@@ -423,7 +455,16 @@ export class PurchaseService {
       });
       return { ...invoice, costAdjustments };
     }
-    return invoice;
+    const settlements = await prisma.$queryRaw<Array<{ cashPaid: Prisma.Decimal; credits: Prisma.Decimal; invoiceDiscount: Prisma.Decimal; paymentModes: string | null; paymentReferences: string | null }>>(
+      duesSource("IN", businessId, undefined, invoiceId),
+    );
+    const received = settlements.reduce((sum, row) => sum.plus(row.cashPaid), new Prisma.Decimal(0));
+    const settlementCredits = settlements.reduce((sum, row) => sum.plus(row.credits), new Prisma.Decimal(0));
+    const invoiceDiscount = settlements.reduce((sum, row) => sum.plus(row.invoiceDiscount), new Prisma.Decimal(0));
+    const paymentValues = (field: "paymentModes" | "paymentReferences") =>
+      [...new Set(settlements.flatMap(row => row[field]?.split("\u001f") ?? []))];
+    return { ...invoice, received, settlementCredits, invoiceDiscount,
+      paymentModes: paymentValues("paymentModes"), paymentReferences: paymentValues("paymentReferences"), balanceDue: invoice.netAmount.minus(received).minus(settlementCredits) };
   }
 }
 

@@ -1,3 +1,4 @@
+import { generateSaleInvoicePdf, renderSaleInvoice } from "../services/sale-invoice-document.service.js";
 import { updatePurchaseInvoice } from "../services/purchase-update.service.js";
 import { requireEditVerification } from "./edit-verification.routes.js";
 import { FastifyInstance } from "fastify";
@@ -42,6 +43,23 @@ async function registerInvoiceRoutes(fastify: FastifyInstance, module: "purchase
         return sendSuccess(reply, invoice, invoiceName + " created successfully.", 201);
       },
     );
+  }
+
+  if (module === "sales") {
+    for (const format of ["pdf", "print"] as const) {
+      fastify.get<{ Params: { id: string } }>(path + "/:id/" + format, {
+        preHandler: requirePermission("sales:view"),
+      }, async (request, reply) => {
+        const invoice = await salesService.getPurchaseInvoiceById(request.userSession!.businessId!, request.params.id);
+        const html = renderSaleInvoice(invoice);
+        reply.header("Cache-Control", "private, no-store");
+        if (format === "print") return reply.type("text/html; charset=utf-8").send(html);
+        const filename = (invoice.invoiceNumber ?? "sale-" + invoice.serialNumber + "-" + invoice.id).replace(/[^a-zA-Z0-9_-]/g, "-");
+        return reply.type("application/pdf")
+          .header("Content-Disposition", 'attachment; filename="' + filename + '.pdf"')
+          .send(await generateSaleInvoicePdf(html));
+      });
+    }
   }
 
   if (module === "purchases") {

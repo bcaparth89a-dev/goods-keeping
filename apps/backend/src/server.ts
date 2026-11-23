@@ -1,9 +1,12 @@
+import { bulkSaleRoutes } from "./routes/bulk-sale.routes.js";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import cookie from "@fastify/cookie";
 import { env } from "./config/env.js";
 import { AppError } from "./utils/errors.js";
 import { sendError } from "./utils/response.js";
+import { businessBackupRoutes } from "./routes/business-backup.routes.js";
+import { businessSetupRoutes } from "./routes/business-setup.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
 import { authRoutes } from "./routes/auth.routes.js";
 import { adminRoutes } from "./routes/admin.routes.js";
@@ -66,6 +69,7 @@ async function main() {
     await fastify.register(cors, {
       origin: Array.from(allowedOrigins),
       credentials: true,
+      exposedHeaders: ["Content-Disposition"],
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     });
 
@@ -111,6 +115,8 @@ async function main() {
     });
 
     // 4. Register API Routes with /api Prefix
+    await fastify.register(businessBackupRoutes, { prefix: "/api" });
+    await fastify.register(businessSetupRoutes, { prefix: "/api" });
     await fastify.register(healthRoutes, { prefix: "/api" });
     await fastify.register(authRoutes, { prefix: "/api" });
     await fastify.register(adminRoutes, { prefix: "/api" });
@@ -118,6 +124,7 @@ async function main() {
     await fastify.register(activityRoutes, { prefix: "/api" });
     await fastify.register(purchaseRoutes, { prefix: "/api" });
     await fastify.register(salesRoutes, { prefix: "/api" });
+    await fastify.register(bulkSaleRoutes, { prefix: "/api" });
     await fastify.register(masterRoutes, { prefix: "/api" });
     await fastify.register(inventoryRoutes, { prefix: "/api" });
     await fastify.register(balanceItemRoutes, { prefix: "/api" });

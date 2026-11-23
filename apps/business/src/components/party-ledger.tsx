@@ -34,7 +34,7 @@ type Party = { id: string; name: string; serialNumber: number; type?: "CUSTOMER"
   mobile?: string | null; state?: string | null; address?: string | null; note?: string | null; purchase?: string | null; sale?: string | null };
 type Line = { id: string; itemName: string; quantity: string; weight: string; rate: string; per: string; amount: string;
   less: string; carateGiven: string; carateReceived: string };
-type Event = { id: string; kind: Kind; date: string; serial: number; status: string; goods?: string; gross: string; lessAmount: string; net: string;
+type Event = { id: string; kind: Kind; date: string; serial: number; invoiceNumber?: string | null; status: string; goods?: string; gross: string; lessAmount: string; net: string;
   invoiceId?: string; lotId?: string; quantity?: string; weight?: string; rate?: string; basis?: string; reason?: string; lines: Line[] };
 type Summary = Record<Kind, string | null>;
 type Ledger = { finance?: { received?:string;paid?:string;receivable?:{outstanding:string};payable?:{outstanding:string} }; contact: Party; access: { purchases: boolean; sales: boolean; waste: boolean }; overall: Summary;
@@ -158,7 +158,7 @@ function EventTable({ events, base, purchaseLinks, statement = false }: {
     <tbody>{events.map(event => <tr key={event.kind + event.id} className="invoice-item tabular-nums">
       <td>{date.format(new Date(event.date))}</td><td>{weekday.format(new Date(event.date))}</td>
       <td>{t(kinds[event.kind])}<span className="block text-xs text-slate-500">{statusLabel(event.status)}</span></td>
-      <th scope="row" className="text-start">#{event.serial}</th>
+      <th scope="row" className="text-start">{event.invoiceNumber ?? "#" + event.serial}</th>
       <td className="break-words">{event.goods || dash}
         {!active(event) && event.kind !== "waste" && <p className="text-xs text-slate-600">{t("partyNet")} {money(event.net)}</p>}
         {event.kind === "waste" && <div className="mt-1 text-xs">

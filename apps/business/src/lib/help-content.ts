@@ -71,9 +71,9 @@ export const helpContent = {
   mobile: ["Enter the contact’s 10-digit Indian mobile number, for example 9876543210. Leave blank if unknown.", "સંપર્કનો 10 અંકનો ભારતીય મોબાઇલ નંબર લખો, જેમ કે 9876543210. ખબર ન હોય તો ખાલી રાખો.", "संपर्क का 10 अंकों का भारतीय मोबाइल नंबर लिखें, जैसे 9876543210। पता न हो तो खाली छोड़ें।"],
   contactType: ["Choose Both for a party who buys from you and supplies you. The same record appears in both invoice forms.", "પક્ષ ખરીદી અને પુરવઠો બંને કરે તો બંને પસંદ કરો. એ જ સંપર્ક બંને બિલમાં દેખાશે.", "पक्ष आपसे खरीदता और आपको माल देता है तो दोनों चुनें। वही संपर्क दोनों बिलों में दिखेगा।"],
   serial: [
-    "The entry number is the day of the year in India. January 1 shows 1 and January 10 shows 10. Invoices on the same day share this number, so use the invoice ID to identify a single invoice.",
-    "નોંધ નંબર ભારત મુજબ વર્ષનો દિવસ છે. 1 જાન્યુઆરીએ 1 અને 10 જાન્યુઆરીએ 10 દેખાય છે. એક જ દિવસનાં બિલનો આ નંબર સરખો હોય છે, તેથી એક બિલ ઓળખવા તેની ઓળખ સંખ્યા વાપરો.",
-    "प्रविष्टि क्रमांक भारत के अनुसार साल का दिन है। 1 जनवरी को 1 और 10 जनवरी को 10 दिखता है। एक ही दिन के बिलों का क्रमांक समान होता है। किसी एक बिल की पहचान के लिए उसकी आईडी इस्तेमाल करें।",
+    "An invoice number is assigned when you save. Each new billing session gets its own number. Item rows are numbered separately within the invoice.",
+    "બિલ સાચવો ત્યારે તેનો નંબર મળે છે. દરેક નવા બિલનો પોતાનો નંબર હોય છે. બિલની અંદર માલની નોંધોના નંબર અલગ હોય છે.",
+    "बिल सहेजने पर नंबर मिलता है। हर नए बिल का अपना नंबर होता है। बिल की आइटम पंक्तियों के क्रमांक अलग होते हैं।",
   ],
   date: [
     "Today’s date in India appears automatically. It follows Indian Standard Time even when your device is in a different time zone.",

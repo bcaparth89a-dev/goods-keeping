@@ -7,7 +7,8 @@ import type { MasterOption } from "@/lib/master-data";
 import { GuidedTour } from "@/components/guided-tour";
 import { HelpIcon } from "@/components/help-icon";
 import { useLanguage } from "@/components/language-selector";
-import { ApiError } from "@/lib/api-client";
+import { BulkSaleResult, type BulkSale } from "./bulk-sale-result";
+import { ApiError, apiRequest } from "@/lib/api-client";
 import type { Message } from "@/lib/i18n";
 import { useRouter } from "next/navigation";
 import { AlertCircle, FilePlus2, FileText, Save, Send } from "lucide-react";
@@ -21,6 +22,7 @@ import {
 } from "@/lib/purchase-calculations";
 import { createPurchaseInvoice } from "@/lib/purchase-entry-api";
 import { useSaleStock } from "./sale-stock-preview";
+import { SaleInvoiceActions } from "./sale-invoice-actions";
 import { PurchaseEntryTable } from "./purchase-entry-table";
 
 const purchaseUpdateMessages: Partial<Record<string, Message>> = {
@@ -55,9 +57,11 @@ const purchaseUpdateMessages: Partial<Record<string, Message>> = {
 interface PurchaseEntryFormProps {
   draftKey: string;
   canOverrideSaleRate?: boolean;
+  canViewInvoice?: boolean;
   replacesId?: string;
   originalInvoiceDate?: string;
   originalSerialNumber?: number;
+  originalInvoiceNumber?: string | null;
   originalUpdatedAt?: string;
   initialRows?: PurchaseEntryRow[];
   module?: InvoiceModule;
@@ -90,9 +94,11 @@ function createDefaultRow(rowNumber: number): PurchaseEntryRow {
 export function PurchaseEntryForm({
   draftKey,
   canOverrideSaleRate = false,
+  canViewInvoice = true,
   replacesId,
   originalInvoiceDate,
   originalSerialNumber,
+  originalInvoiceNumber,
   originalUpdatedAt,
   initialRows,
   module = "purchases",
@@ -104,14 +110,15 @@ export function PurchaseEntryForm({
   const router = useRouter();
   const queryClient = useQueryClient();
   const isSale = module === "sales";
+  const bulkSale = isSale && !replacesId;
   const updatingPurchase = !isSale && Boolean(replacesId);
   const savedLineIds = updatingPurchase ? initialRows?.map(row => row.id) ?? [] : [];
   const heading = isSale ? "sale" : "purchaseProduct";
   const failure = isSale ? "salesFailure" : "failure";
   const { language, t } = useLanguage();
   const invoiceForm = useRef<HTMLFormElement>(null);
-  const focusGoods = (last = false) => requestAnimationFrame(() => {
-    const fields = invoiceForm.current?.querySelectorAll<HTMLInputElement>("[data-goods-cell] input");
+  const focusEntry = (last = false, buyer = false) => requestAnimationFrame(() => {
+    const fields = invoiceForm.current?.querySelectorAll<HTMLInputElement>(buyer ? "[data-party-cell] input" : "[data-goods-cell] input");
     fields?.[last ? fields.length - 1 : 0]?.focus();
   });
   const confirmation = useRef<HTMLDialogElement>(null);
@@ -123,10 +130,12 @@ export function PurchaseEntryForm({
   const [correctionDate, setCorrectionDate] = useState(originalInvoiceDate?.slice(0, 10) ?? "");
   const [draftReady, setDraftReady] = useState(false);
   const [savedInvoice, setSavedInvoice] = useState<PurchaseInvoice | null>(null);
+  const [bulkId, setBulkId] = useState<string | null>(null);
   const [draftStatus, setDraftStatus] = useState<Message | null>(null);
 
   useEffect(() => {
     try {
+      setBulkId(localStorage.getItem(draftKey + ":bulk"));
       const date = localStorage.getItem(draftKey + ":date");
       if (date && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date))) setCorrectionDate(date);
       const stored = localStorage.getItem(draftKey);
@@ -200,7 +209,6 @@ export function PurchaseEntryForm({
 
   // 3. Calculated Date / Time / Serial Number (Day of Year) in Asia/Kolkata
   const displayedDate = replacesId && correctionDate ? new Date(correctionDate + "T00:00:00Z") : currentDate;
-  const dayOfYear = originalSerialNumber ?? getDayOfYear(displayedDate);
   const formattedDate = formatDateIST(displayedDate);
   const formattedTime = useMemo(() => formatTimeIST(currentDate), [currentDate]);
 
@@ -210,7 +218,17 @@ export function PurchaseEntryForm({
   const [showSuccessModal, setShowSuccessModal] = useState(false);
 
   // 5. Centralized Totals
-  const stock = useSaleStock(rows, draftKey, isSale && draftReady);
+  const stockRows = useMemo(() => {
+    if (!bulkSale) return rows;
+    const byCustomer = new Map<string | undefined, PurchaseEntryRow[]>();
+    for (const row of rows) {
+      const group = byCustomer.get(row.contactId);
+      if (group) group.push(row);
+      else byCustomer.set(row.contactId, [row]);
+    }
+    return [...byCustomer.values()].flat();
+  }, [rows, bulkSale]);
+  const stock = useSaleStock(stockRows, draftKey, isSale && draftReady);
   const blockedStock = !replacesId && [...stock.values()].some((row) =>
     row.loading || (!row.failed && (row.missingLot || row.needsMeasure || row.excessQuantity > 0 || row.excessWeight > 0))
   );
@@ -256,15 +274,15 @@ export function PurchaseEntryForm({
   const handleAddRow = () => {
     updateDraft(previous => [...previous, {
       ...createDefaultRow(previous.length + 1),
-      customerName: previous[0].customerName,
-      contactId: previous[0].contactId,
+      customerName: bulkSale ? "" : previous[0].customerName,
+      contactId: bulkSale ? undefined : previous[0].contactId,
     }]);
-    focusGoods(true);
+    focusEntry(true, bulkSale);
   };
 
   const updateInvoiceParty = (name: string, contactId?: string) => {
-    updateDraft(previous => previous.map(row =>
-      (row.customerName === previous[0].customerName && row.contactId === previous[0].contactId) || !row.customerName
+    updateDraft(previous => previous.map((row, index) =>
+      (bulkSale ? index === 0 : (row.customerName === previous[0].customerName && row.contactId === previous[0].contactId) || !row.customerName)
         ? { ...row, customerName: name, contactId }
         : row
     ));
@@ -290,7 +308,7 @@ export function PurchaseEntryForm({
 
     // Client-side validation: ensure at least one valid row
     const validRows = currentRows.current.filter(
-      (r) => r.itemName.trim() !== "" || r.note.trim() !== "" ||
+      (r) => (bulkSale && r.customerName.trim() !== "") || r.itemName.trim() !== "" || r.note.trim() !== "" ||
         (isSale && (r.carateGiven === "Y" || r.carateReceived === "Y")) || [r.quantity, r.weight, r.rate, r.less, r.plannedRate ?? ""].some((value) => value !== "" && value !== 0)
     );
 
@@ -410,6 +428,15 @@ export function PurchaseEntryForm({
         status: "COMPLETED" as const,
       };
 
+      if (bulkSale) {
+        const response = await apiRequest<BulkSale>("/sales/bulk", { method: "POST", body: JSON.stringify(payload), timeoutMs: 20000 });
+        if (!response.data) throw new Error(t("bulkLoadError"));
+        setBulkId(response.data.id);
+        try { localStorage.setItem(draftKey + ":bulk", response.data.id); } catch {}
+        clearDraft();
+        if (saveNew) focusEntry(false, true);
+        return;
+      }
       const res = await createPurchaseInvoice(payload, module, replacesId);
 
       if (res.success && res.data) {
@@ -426,7 +453,7 @@ export function PurchaseEntryForm({
         }
         setSavedInvoice(res.data);
         setShowSuccessModal(!saveNew);
-        if (saveNew) focusGoods();
+        if (saveNew) focusEntry();
       } else {
         setErrorMessage({ key: failure, detail: res.message });
       }
@@ -470,7 +497,7 @@ export function PurchaseEntryForm({
     weekday: "long",
   }).format(displayedDate);
   const metadata = [
-    { label: "invoiceNumber", value: "#" + dayOfYear },
+    { label: "invoiceNumber", value: replacesId ? (originalInvoiceNumber ?? "#" + originalSerialNumber) : t("invoiceAssignedOnSave") },
     { label: "date", value: formattedDate },
     { label: "day", value: weekday },
     { label: "time", value: formattedTime },
@@ -525,12 +552,12 @@ export function PurchaseEntryForm({
                 </div>
               ))}
             </dl>
-            <div className="w-full min-w-0 lg:w-60">
+            {bulkSale ? <p className="w-full text-sm text-slate-600 lg:w-60">{t("bulkEntryHint")}</p> : <div className="w-full min-w-0 lg:w-60">
               <p className="mb-1 text-xs font-semibold text-[#123D63]">{t(isSale ? "CUSTOMER" : "SUPPLIER")} <HelpIcon module={module} topic="customerName"/></p>
               <MasterCombobox label={t(isSale ? "CUSTOMER" : "SUPPLIER")} value={rows[0].customerName}
                 kind="contacts" module={module} scope={draftKey} onChange={updateInvoiceParty}
-                onSelect={option => updateInvoiceParty(option.name, option.id)} onCommit={() => focusGoods()} />
-            </div>
+                onSelect={option => updateInvoiceParty(option.name, option.id)} onCommit={() => focusEntry()} />
+            </div>}
           </header>
           {updatingPurchase && initialRows?.some(original => rows.some(row => row.id === original.id && safeParseDecimal(row.rate) !== safeParseDecimal(original.rate))) &&
             <p className="border-y border-blue-100 bg-blue-50 px-3 py-2 text-sm text-[#123D63]">{t("editGuide6")} {t("purchaseCostAuditExplanation")} <HelpIcon topic="purchaseRate"/></p>}
@@ -539,7 +566,8 @@ export function PurchaseEntryForm({
         <footer className="invoice-actions">
           <p aria-live="polite" className="text-xs text-slate-600">{t(blockedStock ? ([...stock.values()].some(row => row.loading) ? "stockValidating" : "stockInvalid") : savedInvoice ? (isSale ? "salesSaved" : "saved") : draftStatus ?? "draftHint")}</p>
           <div className="ms-auto flex flex-wrap justify-end gap-2">
-            {isSale && savedInvoice && (
+            {isSale && canViewInvoice && savedInvoice && !showSuccessModal && <SaleInvoiceActions id={savedInvoice.id} number={savedInvoice.invoiceNumber} href={viewInvoiceUrlPrefix + "/" + savedInvoice.id} />}
+            {isSale && canViewInvoice && savedInvoice && (
               <button type="button" onClick={() => router.push(viewInvoiceUrlPrefix + "/" + savedInvoice.id)} className="entry-button">
                 <Send aria-hidden className="size-4" />{t("sendInvoice")}
               </button>
@@ -549,22 +577,23 @@ export function PurchaseEntryForm({
               <FilePlus2 aria-hidden className="size-4" />{t("invoiceSaveNew")}
             </button><HelpIcon module={module} topic="helpSaveNew"/>
             <button id="purchase-save" type="submit" disabled={!draftReady || isSubmitting || blockedStock} className="entry-button entry-button-primary">
-              <Save aria-hidden className="size-4" />{t(isSubmitting ? "saving" : "save")}
+              <Save aria-hidden className="size-4" />{t(isSubmitting ? "saving" : bulkSale ? "bulkSaveAll" : "save")}
             </button><HelpIcon module={module} topic="save"/>
           </div>
         </footer>
       </form>
 
+      {bulkId && <BulkSaleResult key={bulkId} id={bulkId} canView={canViewInvoice} invoicePrefix={viewInvoiceUrlPrefix} />}
+
       {showSuccessModal && savedInvoice && (
         <dialog ref={confirmation} aria-labelledby="purchase-confirmation-title" onCancel={() => setShowSuccessModal(false)} className="fixed inset-0 m-auto w-[min(28rem,calc(100vw-2rem))] rounded-xl border border-[#E2EAF2] bg-white p-5 text-slate-700 shadow-xl backdrop:bg-slate-900/45">
           <h2 id="purchase-confirmation-title" className="text-lg font-semibold text-[#123D63]">{t(isSale ? "salesSaved" : "saved")}</h2>
           <dl className="my-4 space-y-2 rounded-md bg-[#F5F9FD] p-3 text-sm">
-            <div className="flex justify-between gap-2"><dt>{t("invoiceId")}</dt><dd className="break-all text-right">{savedInvoice.id}</dd></div>
-            <div className="flex justify-between gap-2"><dt>{t("serial")}</dt><dd>#{savedInvoice.serialNumber}</dd></div>
+            <div className="flex justify-between gap-2"><dt>{t("invoiceNumber")}</dt><dd className="break-all text-right">{savedInvoice.invoiceNumber ?? "#" + savedInvoice.serialNumber}</dd></div>
             <div className="flex justify-between gap-2"><dt>{t("totalEntries")}</dt><dd>{savedInvoice.totalEntries}</dd></div>
             <div className="flex justify-between gap-2 font-semibold"><dt>{t(isSale ? "netReceivable" : "net")}</dt><dd className="tabular-nums">{Number(savedInvoice.netAmount).toLocaleString("en-IN", { style: "currency", currency: "INR" })}</dd></div>
           </dl>
-          {isSale && <p className="mb-4 text-sm text-slate-600">{t("saleSendHint")}</p>}
+          {isSale && canViewInvoice && <SaleInvoiceActions id={savedInvoice.id} number={savedInvoice.invoiceNumber} href={viewInvoiceUrlPrefix + "/" + savedInvoice.id} />}
           <div className="flex flex-wrap justify-end gap-2">
             <button type="button" onClick={() => setShowSuccessModal(false)} className="entry-button">{t("close")}</button>
             {!isSale && <button type="button" onClick={() => router.push(viewInvoiceUrlPrefix + "/" + savedInvoice.id)} className="entry-button entry-button-primary"><FileText aria-hidden className="size-4" />{t("print")}</button>}

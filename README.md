@@ -187,9 +187,9 @@ erDiagram
 
 ---
 
-## ⚡ Database Migrations & Patches (001–010)
+## ⚡ Database Migrations & Patches (001–013)
 
-The backend incorporates 10 incremental database SQL patches applied sequentially on top of the initial Prisma migrations:
+The backend incorporates 13 incremental database SQL patches applied sequentially on top of the initial Prisma migrations:
 
 | Patch | Name | Description & Impact |
 | :--- | :--- | :--- |
@@ -203,10 +203,22 @@ The backend incorporates 10 incremental database SQL patches applied sequentiall
 | **008** | `008-carate-management.sql` | Deploys `carate_transactions` for crate tracking with chronological indices for instant party crate ledger calculation. |
 | **009** | `009-financial-vouchers.sql` | Implements double-entry cash/bank ledger: `finance_accounts`, `finance_vouchers`, `finance_lines`, and `finance_requests`. |
 | **010** | `010-business-user-profiles.sql` | Adds user `profile_photo` storage and customizable `partner_tabs` JSON column for dynamic role permissions. |
+| **011** | `011-business-setup.sql` | Adds business branding, configuration, and data backup / restore metadata tables. |
+| **012** | `012-billing-invoice-numbers.sql` | Adds atomic `sale_invoice_counter` and `purchase_invoice_counter` generating unique sequential invoice numbers in format `[CODE]-SALE-[YEAR]-[SEQUENCE]`. |
+| **013** | `013-bulk-sale-jobs.sql` | Implements `bulk_sale_jobs` asynchronous batch processing table for large-scale bulk sale sessions with lease-based recovery and idempotency. |
 
 ---
 
 ## 🚀 Core Business Workflows & Features
+
+### 1. Bulk Sale Entry with Automatic Customer-Wise Individual Invoices
+Enter multiple customers and their purchased commodities in **ONE common Sale Entry table** (scaling from 10 to 1,000+ buyers):
+* **One Common Table, Separate Customer Invoices**: Operators enter all morning market sales in a unified rapid grid. Clicking **SAVE ALL** groups all rows by permanent customer ID (`contactId`) and generates **one distinct parent invoice for each unique customer**.
+* **Sequential Invoice Numbers**: Every generated customer invoice receives a unique, collision-free invoice number in format `BUSINESS-CODE-SALE-YEAR-SEQUENCE` (e.g. `SB2-SALE-2026-327`, `SB2-SALE-2026-328`).
+* **Session Independence**: Independent bulk billing sessions generate new sequential invoices, even for customers who appeared in earlier sessions.
+* **Idempotency & Concurrent Safety**: Double-clicking Save All or network retries are deduplicated via session request IDs.
+* **Asynchronous Progress Updates**: Background batch worker processes large groups (up to 1,000+ buyers) with live progress bar and retry for failed items.
+* **Individual PDF & Bulk ZIP**: Download individual A4 invoice PDFs, a consolidated ZIP file containing separate PDFs for each buyer, or trigger print with automated page breaks.
 
 ### 1. Dual Unit & Pricing Basis (Quantity vs. Weight)
 In produce wholesale, items are received in packages (Crates/Boxes) but can be sold either:

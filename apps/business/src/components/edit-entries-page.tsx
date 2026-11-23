@@ -18,7 +18,7 @@ type Module = keyof typeof modules;
 const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const money = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
 const dayAt = (i: number) => new Date(Date.UTC(2024, 0, 7 + i));
-type Invoice = { id: string; serialNumber: number; invoiceDate: string; status: string; totalEntries: number; totalQuantity: string;
+type Invoice = { id: string; invoiceNumber?: string | null; serialNumber: number; invoiceDate: string; status: string; totalEntries: number; totalQuantity: string;
   totalWeight: string; netAmount: string; lines: { customerName: string }[] };
 type Waste = { id: string; serialNumber: number; recordedDate: string; cancelledAt?: string; quantity: string; weight: string;
   rate: string; per: string; loss: string; reason: string; purchaseLine: { customerName: string; itemName: string } };
@@ -116,7 +116,7 @@ export function EditEntriesPage({ owner }: { owner: boolean }) {
           <thead><tr>{columns.map(column => <th scope="col" className={["invoiceQty", "weight", "net", "amount", "rate"].includes(column) ? "text-end" : "text-start"} key={column}>{t(column)} {column === "day" && <HelpIcon topic="day"/>}{column === "invoiceNumber" && <HelpIcon topic="serial"/>}</th>)}</tr></thead>
           <tbody>
             {query.data.invoices.map((invoice, index) => <tr className="invoice-item tabular-nums" key={invoice.id}>
-              <td>{(page - 1) * query.data.pageSize + index + 1}</td><th scope="row">#{invoice.serialNumber}<span className="block text-xs text-slate-500">{status(invoice.status)}</span></th>
+              <td>{(page - 1) * query.data.pageSize + index + 1}</td><th scope="row">{invoice.invoiceNumber ?? "#" + invoice.serialNumber}<span className="block text-xs text-slate-500">{status(invoice.status)}</span></th>
               <td>{date.format(new Date(invoice.invoiceDate))}</td><td>{weekday.format(new Date(invoice.invoiceDate))}</td>
               <td>{[...new Set(invoice.lines?.map(line => line.customerName) ?? [])].join(", ") || "—"}</td><td>{invoice.totalEntries}</td>
               <td className="text-end">{invoice.totalQuantity}</td><td className="text-end">{invoice.totalWeight}</td>

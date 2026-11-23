@@ -87,7 +87,7 @@ export async function financeRoutes(app:FastifyInstance) {
     }));
   });
   app.get("/finance/outstanding",{preHandler:view},async(req,reply)=>{
-    const f=z.object({direction:z.enum(["IN","OUT"]),q:text,partyId:uuid.optional(),invoiceId:uuid.optional(),editing:uuid.optional(),page,limit:z.coerce.number().int().min(1).max(40).default(20)}).safeParse(req.query);
+    const f=z.object({direction:z.enum(["IN","OUT"]),q:text,partyId:uuid.optional(),invoiceId:uuid.optional(),editing:uuid.optional(),group:z.literal("party").optional(),page,limit:z.coerce.number().int().min(1).max(40).default(20)}).safeParse(req.query);
     if(!f.success)return sendError(reply,"Invalid invoice filters.",400);
     const auth=actor(req.userSession!);
     const d=f.data;
@@ -97,6 +97,15 @@ export async function financeRoutes(app:FastifyInstance) {
     const filters=Prisma.sql`outstanding>0
       ${d.partyId?Prisma.sql`AND partyId=${d.partyId}`:Prisma.empty}
       ${d.q?Prisma.sql`AND (partyName LIKE ${pattern} OR CAST(serial AS CHAR)=${d.q.replace(/^#/,"")})`:Prisma.empty}`;
+    if(d.group==="party"){
+      const grouped=Prisma.sql`SELECT partyId,MAX(partyName) partyName,COUNT(*) invoices,SUM(outstanding) outstanding
+        FROM (${source}) dues WHERE ${filters} AND partyId IS NOT NULL GROUP BY partyId`;
+      const [parties,totals]=await prisma.$transaction([
+        prisma.$queryRaw`SELECT * FROM (${grouped}) parties ORDER BY outstanding DESC,partyName,partyId LIMIT ${d.limit} OFFSET ${(d.page-1)*d.limit}`,
+        prisma.$queryRaw<{count:bigint;total:Prisma.Decimal}[]>`SELECT COUNT(*) count,COALESCE(SUM(outstanding),0) total FROM (${grouped}) parties`,
+      ]);
+      return sendSuccess(reply,clean({rows:parties,...totals[0]}));
+    }
     const [list,total]=await prisma.$transaction([
       prisma.$queryRaw`SELECT * FROM (${source}) dues WHERE ${filters} ORDER BY date DESC, invoiceId, partyId LIMIT ${d.limit} OFFSET ${(d.page-1)*d.limit}`,
       prisma.$queryRaw<{count:bigint,total:Prisma.Decimal}[]>`SELECT COUNT(*) count,COALESCE(SUM(outstanding),0) total FROM (${source}) dues WHERE ${filters}`,

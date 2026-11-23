@@ -1,5 +1,6 @@
 "use client";
 
+import { SaleInvoiceActions } from "./sale-invoice-actions";
 import { HelpIcon } from "@/components/help-icon";
 import { useLanguage } from "@/components/language-selector";
 import { useQueryClient } from "@tanstack/react-query";
@@ -203,7 +204,7 @@ export function InvoiceDetailPage({ role, module }: { role: "owner" | "partner";
           </Link>
           <div>
             <h1 className="text-xl font-bold text-[#123D63] flex items-center gap-2">
-              <span>{t(isSale ? "salesInvoice" : "purchaseInvoice")} #{invoice.serialNumber}</span>
+              <span>{t(isSale ? "salesInvoice" : "purchaseInvoice")} {invoice.invoiceNumber ?? "#" + invoice.serialNumber}</span>
               <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                 {invoice.status === "COMPLETED" ? t("completed") : invoice.status === "DRAFT" ? t("draft") : invoice.status === "CANCELLED" ? t("cancelled") : invoice.status}
               </span>
@@ -219,14 +220,14 @@ export function InvoiceDetailPage({ role, module }: { role: "owner" | "partner";
             href={"/" + role + "/balance-items?invoice=" + invoice.id}>{t("balanceItems")}</Link>}
           {tracked && invoice.status === "COMPLETED" && canEdit && <button type="button" className="entry-button" onClick={() => void verify(() => router.push(entryHref + "?replace=" + invoice.id))}>{t("stockEditInvoice")}</button>}
           {tracked && invoice.status === "COMPLETED" && canCancel && <button type="button" className="entry-button" disabled={reversing} onClick={() => void verify(() => { void reverse(); })}>{t("stockCancel")}</button>}
-          <button
+          {isSale ? <SaleInvoiceActions id={invoice.id} number={invoice.invoiceNumber} /> : <button
             type="button"
             onClick={() => window.print()}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#2675C5] hover:bg-[#1E60A3] text-white text-xs font-bold shadow-md shadow-[#2675C5]/20 transition-all cursor-pointer"
           >
             <Printer className="h-4 w-4" />
             <span>{t("printInvoice")}</span>
-          </button>
+          </button>}
 
           <Link
             href={entryHref}
@@ -268,7 +269,7 @@ export function InvoiceDetailPage({ role, module }: { role: "owner" | "partner";
           <div className="bg-[#F5F9FD] p-4 rounded-xl border border-[#E0EBF7] space-y-1 text-xs min-w-[220px]">
             <div className="flex justify-between">
               <span className="text-[#5A738E]">{t("serial")}</span>
-              <span className="font-bold font-mono text-[#123D63]">#{invoice.serialNumber}</span>
+              <span className="font-bold font-mono text-[#123D63]">{invoice.invoiceNumber ?? "#" + invoice.serialNumber}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-[#5A738E]">{t("date")}</span>
@@ -283,7 +284,7 @@ export function InvoiceDetailPage({ role, module }: { role: "owner" | "partner";
             <div className="flex justify-between">
               <span className="text-[#5A738E]">{t("recorded")}</span>
               <span className="font-mono text-[#5A738E]">
-                {formatTimeIST(new Date(invoice.createdAt))}
+                {formatTimeIST(new Date(invoice.createdTimestamp ?? invoice.createdAt))}
               </span>
             </div>
           </div>
@@ -431,6 +432,13 @@ export function InvoiceDetailPage({ role, module }: { role: "owner" | "partner";
           </div>
         </div>
 
+        {isSale && invoice.status === "COMPLETED" && invoice.balanceDue !== undefined && (
+          <dl className="ml-auto max-w-sm divide-y divide-slate-200 text-sm">
+            <div className="flex justify-between gap-3 py-2"><dt>{t("finReceived")}</dt><dd>{formatINR(Number(invoice.received ?? 0))}</dd></div>
+            {Number(invoice.settlementCredits) > 0 && <div className="flex justify-between gap-3 py-2"><dt>{t("finCredits")}</dt><dd>−{formatINR(Number(invoice.settlementCredits))}</dd></div>}
+            <div className="flex justify-between gap-3 py-2 font-semibold"><dt>{t("finOutstanding")}</dt><dd>{formatINR(Number(invoice.balanceDue))}</dd></div>
+          </dl>
+        )}
         {/* Signatures & Footer (for print) */}
         {role === "owner" && <div className="pt-8 grid grid-cols-2 gap-8 text-xs text-[#5A738E] border-t border-slate-100">
           <div>

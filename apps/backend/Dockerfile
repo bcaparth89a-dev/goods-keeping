@@ -24,6 +24,8 @@ RUN npm run build
 
 # Stage 4: Production runtime
 FROM base AS runner
+RUN apk add --no-cache chromium font-noto font-noto-devanagari font-noto-gujarati
+ENV INVOICE_CHROMIUM_NO_SANDBOX=1
 ENV NODE_ENV=production
 ENV PORT=5000
 ENV HOST=0.0.0.0

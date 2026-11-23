@@ -84,6 +84,7 @@ export function InvoiceEntryPage({ role, module }: { role: "owner" | "partner"; 
         replacesId={replaceId ?? undefined}
         originalInvoiceDate={original.data?.invoiceDate}
         originalSerialNumber={original.data?.serialNumber}
+        originalInvoiceNumber={original.data?.invoiceNumber}
         originalUpdatedAt={original.data?.updatedAt}
         initialRows={original.data?.lines.map((line) => ({
           ...line,
@@ -95,6 +96,7 @@ export function InvoiceEntryPage({ role, module }: { role: "owner" | "partner"; 
           overrideRate: isSale && Boolean(line.inventoryAllocations?.[0]?.overrideReason) && (role === "owner" || partner.permissions.includes("sales:price_override")),
           overrideReason: line.inventoryAllocations?.[0]?.overrideReason ?? undefined,
         }))}
+        canViewInvoice={role === "owner" || partner.permissions.includes(module + ":view")}
         canOverrideSaleRate={role === "owner" || partner?.permissions.includes("sales:price_override")}
         module={module}
         businessName={business?.name}

@@ -6,7 +6,7 @@ export interface ApiResponse<T = unknown> {
   statusCode?: number;
 }
 
-function getBaseUrl(): string {
+export function getBaseUrl(): string {
   // Server-side (inside Docker container or Node environment)
   if (typeof window === "undefined") {
     return (

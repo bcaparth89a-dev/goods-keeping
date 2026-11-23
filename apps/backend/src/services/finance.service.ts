@@ -8,8 +8,8 @@ import { z } from "zod";
 const D = Prisma.Decimal;
 export const indiaDay = () => new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata"}).format(new Date());
 export const categories = {
-  IN: ["customerPayment","advanceReceived","otherIncome","interestIncome","commissionIncome","discountReceived","applyCustomerAdvance","capital","loanReceived","otherReceipt"],
-  OUT: ["supplierPayment","advancePaid","expense","salary","rent","transport","loading","electricity","water","telephone","repairs","fuel","packaging","officeSupplies","bankCharges","commissionExpense","discountGiven","applySupplierAdvance","loanRepayment","withdrawal","otherPayment"],
+  IN: ["customerPayment","advanceReceived","otherIncome","interestIncome","commissionIncome","discountReceived","discountGiven","applyCustomerAdvance","capital","loanReceived","otherReceipt"],
+  OUT: ["supplierPayment","advancePaid","expense","salary","rent","transport","loading","electricity","water","telephone","repairs","fuel","packaging","officeSupplies","bankCharges","commissionExpense","marketFees","warehouseRent","weighingCharges","vehicleFuel","tollParking","insurance","professionalFees","cleaningSupplies","discountGiven","discountReceived","applySupplierAdvance","loanRepayment","withdrawal","otherPayment"],
   TRANSFER: ["transfer"],
   OPENING: ["openingDebit","openingCredit"],
 } as const;
@@ -37,7 +37,8 @@ export function duesSource(direction:Direction, business:string, exclude?:string
   const key = sale ? Prisma.sql`l.sales_invoice_id` : Prisma.sql`l.purchase_invoice_id`;
   return Prisma.sql`
     SELECT bills.*, COALESCE(payments.settled,0) settled, COALESCE(payments.cashPaid,0) cashPaid,
-      COALESCE(payments.credits,0) credits, bills.net-COALESCE(payments.settled,0) outstanding
+      COALESCE(payments.credits,0) credits,
+      COALESCE(payments.invoiceDiscount,0) invoiceDiscount, payments.paymentModes, payments.paymentReferences, bills.net-COALESCE(payments.settled,0) outstanding
     FROM (
       SELECT i.id invoiceId, i.serial_number serial, i.invoice_date date,
         COALESCE(l.contact_id,i.contact_id) partyId,
@@ -51,7 +52,11 @@ export function duesSource(direction:Direction, business:string, exclude?:string
       GROUP BY i.id,i.serial_number,i.invoice_date,COALESCE(l.contact_id,i.contact_id)
     ) bills LEFT JOIN (
       SELECT l.invoice_id,l.party_id,SUM(l.amount) settled,
-        SUM(IF(l.mode IS NOT NULL,l.amount,0)) cashPaid,SUM(IF(l.mode IS NULL,l.amount,0)) credits FROM finance_lines l
+        SUM(IF(l.mode IS NOT NULL,l.amount,0)) cashPaid,SUM(IF(l.mode IS NULL,l.amount,0)) credits,
+        SUM(IF(l.category=${sale?"discountGiven":"discountReceived"},l.amount,0)) invoiceDiscount,
+        GROUP_CONCAT(DISTINCT l.mode ORDER BY l.mode SEPARATOR 0x1F) paymentModes,
+        GROUP_CONCAT(DISTINCT IF(l.mode IS NOT NULL,v.reference,NULL) ORDER BY v.reference SEPARATOR 0x1F) paymentReferences
+      FROM finance_lines l
       JOIN finance_vouchers v ON v.id=l.voucher_id
       WHERE v.business_id=${business} AND ((v.direction=${direction} AND l.category NOT IN ('discountReceived','discountGiven'))
           OR l.category=${sale?"discountGiven":"discountReceived"}) AND v.cancelled_at IS NULL AND l.superseded_at IS NULL AND l.invoice_id IS NOT NULL
@@ -74,8 +79,11 @@ const prefixes:Record<string,string> = {
 const detail = {lines:{where:{supersededAt:null},orderBy:{id:"asc" as const}},account:true,destination:true};
 
 export async function postVoucher(actor:Actor,input:z.infer<typeof voucherInput>,id?:string) {
-  const businessId=actor.businessId;
-  return prisma.$transaction(async tx=>{
+  return prisma.$transaction(tx => postVoucherInTransaction(tx,actor,input,id));
+}
+
+export async function postVoucherInTransaction(tx:Prisma.TransactionClient,actor:Actor,input:z.infer<typeof voucherInput>,id?:string) {
+    const businessId=actor.businessId;
     await lockMasterBusiness(tx,businessId);
     const fingerprint=createHash("sha256").update(JSON.stringify({id,input})).digest("hex");
     const replay=await tx.financeRequest.findUnique({where:{businessId_requestId:{businessId,requestId:input.requestId}}});
@@ -161,7 +169,7 @@ export async function postVoucher(actor:Actor,input:z.infer<typeof voucherInput>
       // Discount received settles a supplier payable, while discount given settles a customer receivable.
       const posting=applying ? (receiving
         ? {debit:"LIABILITY:advanceReceived:"+party!.id,credit:"AR:"+party!.id}
-        : {debit:"AP:"+party!.id,credit:"ASSET:advancePaid:"+party!.id}) : opening ? (line.category==="openingDebit" ? {debit:cash!,credit:"EQUITY:opening"} : {debit:"EQUITY:opening",credit:cash!}) : discount ? (receiving
+        : {debit:"AP:"+party!.id,credit:"ASSET:advancePaid:"+party!.id}) : opening ? (line.category==="openingDebit" ? {debit:cash!,credit:"EQUITY:opening"} : {debit:"EQUITY:opening",credit:cash!}) : discount ? (line.category==="discountReceived"
         ? {debit:"AP:"+party!.id,credit:"CONTRA:discountReceived"}
         : {debit:"CONTRA:discountGiven",credit:"AR:"+party!.id}) : {debit,credit};
       lines.push({ ...posting, amount, partyId:party?.id, partyName:party?.name ?? (line.partyName||null), invoiceId:due?.invoiceId,
@@ -177,7 +185,6 @@ export async function postVoucher(actor:Actor,input:z.infer<typeof voucherInput>
     await tx.financeRequest.create({data:{businessId,requestId:input.requestId,voucherId:current.id,fingerprint}});
     await auditVoucher(tx,actor,current.id,old?"correct_voucher":"post_voucher",old,current);
     return current;
-  });
 }
 export async function assertAdvanceBalances(tx:Prisma.TransactionClient,businessId:string,parties:string[]) {
   const ids=[...new Set(parties)];

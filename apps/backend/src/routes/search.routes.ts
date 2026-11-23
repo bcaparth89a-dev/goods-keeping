@@ -42,15 +42,16 @@ function tenantSearch(f: Input, businessId: string, has: Has, visible:(kind:stri
   }
   const where = { businessId, invoiceDate: dateRange, OR: isRange ? undefined : [
     ...(serialNumber !== undefined ? [{ serialNumber }] : []),
+    { invoiceNumber: search },
     { lines: { some: { OR: [{ customerName: search }, { itemName: search }] } } },
   ] };
-  const select = { id: true, invoiceDate: true, serialNumber: true, status: true } as const;
+  const select = { id: true, invoiceDate: true, serialNumber: true, invoiceNumber: true, status: true } as const;
   if (visible("purchase") && forScope("purchases", "ledger") && has("purchases:view")) tasks.push(prisma.purchaseInvoice.findMany({
     where, select, orderBy: [{ invoiceDate: "desc" }, { id: "desc" }], take: 5,
-  }).then(rows => rows.map(row => ({ id: row.id, name: "#" + row.serialNumber, date: row.invoiceDate, kind: "purchase", detail: row.status }))));
+  }).then(rows => rows.map(row => ({ id: row.id, name: row.invoiceNumber ?? "#" + row.serialNumber, date: row.invoiceDate, kind: "purchase", detail: row.status }))));
   if (visible("sale") && forScope("sales", "ledger") && has("sales:view")) tasks.push(prisma.salesInvoice.findMany({
     where, select, orderBy: [{ invoiceDate: "desc" }, { id: "desc" }], take: 5,
-  }).then(rows => rows.map(row => ({ id: row.id, name: "#" + row.serialNumber, date: row.invoiceDate, kind: "sale", detail: row.status }))));
+  }).then(rows => rows.map(row => ({ id: row.id, name: row.invoiceNumber ?? "#" + row.serialNumber, date: row.invoiceDate, kind: "sale", detail: row.status }))));
   if (visible("waste") && forScope("inventory", "ledger") && has("inventory:view")) tasks.push(prisma.balanceItem.findMany({
     where: { businessId, recordedDate: dateRange, OR: isRange ? undefined : [
       ...(serialNumber !== undefined ? [{ serialNumber }] : []), { reason: search },

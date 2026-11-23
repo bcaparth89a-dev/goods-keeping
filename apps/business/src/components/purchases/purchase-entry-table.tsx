@@ -188,7 +188,7 @@ export function PurchaseEntryTable({ draftKey, canOverrideSaleRate, onSelectMast
 
           return <tr key={row.id} data-entry-row={index + 1} className="invoice-item">
             <th scope="row" className="text-center font-medium text-slate-500">{index + 1}</th>
-            <td><MasterCombobox label={t(party) + " · " + rowLabel} value={row.customerName}
+            <td data-party-cell><MasterCombobox label={t(party) + " · " + rowLabel} value={row.customerName}
               kind="contacts" module={module} scope={draftKey} onChange={value => onUpdateRow(row.id, "customerName", value)}
               onSelect={option => onSelectMaster(row.id, "customerName", option)} onCommit={advance} /></td>
             {isSale && (["carateGiven", "carateReceived"] as const).map(field => {
