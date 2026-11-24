@@ -1,6 +1,6 @@
 export type MasterKind = "goods" | "contacts";
 export type GoodsUnit = "CRATE" | "BOX";
-export type ContactType = "CUSTOMER" | "SUPPLIER" | "BOTH";
+export type ContactType = "CUSTOMER" | "SUPPLIER" | "BOTH" | "WORKER" | "OTHER";
 
 export interface MasterOption {
   id: string;
@@ -13,6 +13,7 @@ export interface MasterOption {
   address?: string | null;
   state?: string | null;
   type?: ContactType | null;
+  otherType?: string | null;
 }
 
 export type MasterRecord = MasterOption;

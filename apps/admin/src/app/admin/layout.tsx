@@ -1,8 +1,9 @@
 "use client";
+import { BrandLogo } from "@help/brand-logo";
 
 
 import { PortalControls } from "@help/portal-controls";
-import { AdminHelpLanguage, AdminHelpProvider } from "@/components/help-icon";
+import { AdminHelpProvider } from "@/components/help-icon";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiRequest, ApiError } from "@/lib/api-client";
@@ -113,7 +114,7 @@ export default function AdminLayout({
   if (isChecking || !isAuthorized) {
     return (
       <div className="min-h-screen bg-[#F5F9FD] flex flex-col items-center justify-center text-[#123D63] space-y-4">
-        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#2675C5]" />
+        <BrandLogo variant="icon" className="h-16 w-16 rounded-xl bg-white" />
         <p className="text-xs text-[#5A738E] font-mono tracking-wider uppercase">
           Verifying Platform Admin Session...
         </p>
@@ -124,12 +125,10 @@ export default function AdminLayout({
   return (
     <AdminContext.Provider value={{ user }}>
       <AdminHelpProvider>
-      <div className="min-h-screen bg-[#F5F9FD] text-[#123D63] flex flex-col">
-        <AdminNavbar user={user} />
-        <div className="flex justify-end px-4 py-1"><AdminHelpLanguage/></div>
-        <main data-arrow-group className="flex-1 w-full">{children}</main>
-        <PortalControls searchOptions="Search dropdown options" close="Close" empty="No matching options."/>
-      </div>
+        <AdminNavbar user={user}>
+          <main data-arrow-group className="gk-admin-content min-w-0">{children}</main>
+          <PortalControls searchOptions="Search dropdown options" close="Close" empty="No matching options."/>
+        </AdminNavbar>
     </AdminHelpProvider>
     </AdminContext.Provider>
   );

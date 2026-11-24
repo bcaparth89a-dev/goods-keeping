@@ -1,6 +1,7 @@
 export interface ApiResponse<T = unknown> {
   success: boolean;
   data?: T;
+  code?: string;
   message?: string;
   error?: string;
   statusCode?: number;
@@ -22,12 +23,14 @@ export function getBaseUrl(): string {
 export class ApiError extends Error {
   statusCode: number;
   data?: unknown;
+  code?: string;
 
   constructor(message: string, statusCode: number = 500, data?: unknown) {
     super(message);
     this.name = "ApiError";
     this.statusCode = statusCode;
     this.data = data;
+    if (data && typeof data === "object" && "code" in data && typeof data.code === "string") this.code = data.code;
   }
 }
 
@@ -51,22 +54,26 @@ export async function apiRequest<T = unknown>(
 
   // Timeout guard to prevent infinite unresolved loaders
   const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? 8000;
+  const {timeoutMs = 8000, signal, ...requestOptions} = options;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const res = await fetch(url, {
-      ...options,
+      ...requestOptions,
       headers,
-      signal: options.signal || controller.signal,
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       credentials: "include", // Send & receive HTTP-only session cookies
     });
 
     const data = (await res.json().catch(() => ({}))) as ApiResponse<T>;
 
-    if (!res.ok) {
+    if (!res.ok || data?.success !== true) {
+      if (res.status >= 500 || res.ok) {
+        const code = typeof data?.code === "string" ? data.code : undefined;
+        throw new ApiError("We couldn't complete your request. Please try again.", res.ok ? 502 : res.status, {code});
+      }
       throw new ApiError(
-        data.message || data.error || `HTTP error ${res.status}`,
+        data?.message || data?.error || "The request could not be completed.",
         res.status,
         data
       );
@@ -77,15 +84,14 @@ export async function apiRequest<T = unknown>(
     if (error instanceof ApiError) {
       throw error;
     }
-    if (error instanceof Error && error.name === "AbortError") {
+    if (signal?.aborted) throw error;
+    if (controller.signal.aborted) {
       throw new ApiError(
-        "Request timed out. Backend server did not respond in time.",
+        "The request took too long. Please try again.",
         408
       );
     }
-    const message =
-      error instanceof Error ? error.message : "Network error. Backend server may be offline.";
-    throw new ApiError(message, 0);
+    throw new ApiError("Could not reach Goods Keeping. Check your connection and try again.", 0);
   } finally {
     clearTimeout(timeoutId);
   }

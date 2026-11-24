@@ -1,3 +1,4 @@
+import { documentBrand } from "./document-brand.js";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -67,7 +68,7 @@ export function renderSaleInvoice(invoice: Invoice) {
   const detail = (label: string, value: unknown) => `<dt>${label}</dt><dd>${escape(value)}</dd>`;
   const total = (label: string, value: string, className = "") => `<div class="${className}"><span>${label}</span><strong>${value}</strong></div>`;
   const metadata = [invoice.business.address, invoice.business.phone, invoice.business.email].filter(Boolean).map(value => `<div>${escape(value)}</div>`).join("");
-  return `<!doctype html><html lang="en"><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${escape(identifier)}</title>
+  return `<!doctype html><html lang="en"><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>${escape(identifier)}</title>
 <style>
 @page{size:A4 portrait;margin:14mm 12mm}*{box-sizing:border-box}body{margin:0;color:#000;background:#fff;font:10pt/1.45 Arial,"Noto Sans",sans-serif}
 @media screen{main{max-width:210mm;margin:auto;padding:14mm 12mm}}header{display:grid;grid-template-columns:minmax(0,1fr) minmax(145px,34%);gap:16px;border-bottom:2px solid #000;padding-bottom:16px}
@@ -92,7 +93,7 @@ ${total("Grand Total", money(invoice.netAmount), "grand")}${total("Amount Receiv
 ${Number(invoiceDiscount) ? total("Invoice discount credited", "−" + money(invoiceDiscount)) : ""}
 ${Number(otherCredits) ? total("Other settlement credits", "−" + money(otherCredits)) : ""}${invoice.status === "COMPLETED" ? total("Balance Due", money(balance), "due") : ""}
 </section><footer><p><strong>Amount in words</strong> · ${escape(invoiceAmountInWords(invoice.netAmount.toFixed(2)))}</p>
-<p>Thank you for your business.</p><div class="sign">Authorized Signature<br><strong>${escape(invoice.business.name)}</strong></div></footer></div></main></html>`;
+<p>Thank you for your business.</p><div class="sign">Authorized Signature<br><strong>${escape(invoice.business.name)}</strong></div>${documentBrand()}</footer></div></main></html>`;
 }
 
 const run = promisify(execFile);

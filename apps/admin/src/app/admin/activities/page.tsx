@@ -59,6 +59,8 @@ interface ActivitiesResponse {
 }
 
 export default function AdminActivitiesPage() {
+  const [loadError,setLoadError]=useState(false);
+  const [targetUser,setTargetUser]=useState("");
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [businesses, setBusinesses] = useState<BusinessOption[]>([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 25, total: 0, totalPages: 1 });
@@ -80,6 +82,8 @@ export default function AdminActivitiesPage() {
     if (typeof window !== "undefined") {
       const urlParams = new URLSearchParams(window.location.search);
       const bId = urlParams.get("businessId");
+      const userId=urlParams.get("targetUserId");
+      if(userId)setTargetUser(userId);
       if (bId) {
         setSelectedBusiness(bId);
       }
@@ -88,12 +92,13 @@ export default function AdminActivitiesPage() {
 
   const fetchActivities = useCallback(async (targetPage = 1) => {
     try {
-      setIsLoading(true);
+      setIsLoading(true);setLoadError(false);
       const params = new URLSearchParams({
         page: targetPage.toString(),
         limit: "25",
       });
 
+      if(targetUser)params.append("targetUserId",targetUser);
       if (selectedBusiness !== "all") params.append("businessId", selectedBusiness);
       if (selectedModule !== "all") params.append("module", selectedModule);
       if (selectedAction !== "all") params.append("action", selectedAction);
@@ -110,10 +115,12 @@ export default function AdminActivitiesPage() {
           setBusinesses(res.data.businesses);
         }
       }
+    } catch {
+      setActivities([]);setLoadError(true);
     } finally {
       setIsLoading(false);
     }
-  }, [selectedBusiness, selectedModule, selectedAction, search, startDate, endDate]);
+  }, [selectedBusiness, selectedModule, selectedAction, search, startDate, endDate,targetUser]);
 
   useEffect(() => {
     fetchActivities(1);
@@ -125,6 +132,7 @@ export default function AdminActivitiesPage() {
   };
 
   const handleClearFilters = () => {
+    setTargetUser("");
     setSelectedBusiness("all");
     setSelectedModule("all");
     setSelectedAction("all");
@@ -135,6 +143,8 @@ export default function AdminActivitiesPage() {
 
   return (
     <div className="max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+      {loadError&&<p role="alert" className="admin-panel admin-pad text-sm text-red-700">Could not load activity logs. <button className="underline" onClick={()=>void fetchActivities(1)}>Try again</button></p>}
+      {targetUser&&<p className="admin-panel admin-pad text-sm">Showing activity for the selected account. <button className="underline" onClick={()=>setTargetUser("")}>Clear account filter</button></p>}
       {/* 1. Header Bar */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-[#E0EBF7]">
         <div className="flex items-center gap-3">

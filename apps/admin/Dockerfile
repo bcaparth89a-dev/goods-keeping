@@ -18,6 +18,8 @@ FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 COPY --from=shared-help . ./src/shared
+COPY --from=branding . ./branding-assets
+ENV GK_BRANDING_DIR=/app/branding-assets
 
 # Build-time environment variable for client-side API requests
 ARG NEXT_PUBLIC_API_URL=http://localhost:5001/api
@@ -37,6 +39,10 @@ WORKDIR /app
 
 RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs
+
+# Keep branding available to the asset route at runtime
+ENV GK_BRANDING_DIR=/app/branding-assets
+COPY --from=branding . ./branding-assets
 
 # Copy public static files
 COPY --from=builder /app/public ./public

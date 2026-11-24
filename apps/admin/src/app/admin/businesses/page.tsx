@@ -3,8 +3,9 @@
 import { AdminHelp } from "@/components/help-icon";
 import { AdminSuggestionInput } from "@/components/search-suggestions";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useRef, Suspense } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { apiRequest } from "@/lib/api-client";
 import {
   Building2,
@@ -49,11 +50,18 @@ interface BusinessItem {
   };
 }
 
-export default function BusinessListPage() {
+function BusinessListContent() {
+  const params=useSearchParams();
+  const initialStatus=params.get("status");
   const [businesses, setBusinesses] = useState<BusinessItem[]>([]);
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "ACTIVE" | "INACTIVE">("all");
+  const [search, setSearch] = useState(params.get("q")??"");
+  const [statusFilter, setStatusFilter] = useState<"all" | "ACTIVE" | "INACTIVE">(initialStatus==="ACTIVE"||initialStatus==="INACTIVE"?initialStatus:"all");
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError,setLoadError]=useState(false);
+  const [summary,setSummary]=useState({total:0,totalRegistered:0,activeCount:0});
+  const [sort,setSort]=useState("newest");
+  const generation=useRef(0);
+  const invalidate=useCallback(()=>{generation.current++;},[]);
 
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1);
@@ -87,21 +95,25 @@ export default function BusinessListPage() {
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const loadBusinesses = useCallback(async () => {
-    try {
-      setIsLoading(true);
-      const query = statusFilter !== "all" ? `?status=${statusFilter}` : "";
-      const res = await apiRequest<BusinessItem[]>(`/admin/businesses${query}`);
-      if (res.success && res.data) {
-        setBusinesses(res.data);
+    const current=++generation.current;
+    setIsLoading(true);setLoadError(false);
+    const query=new URLSearchParams({search,status:statusFilter,sort,page:String(currentPage),limit:String(pageSize)});
+    try{
+      const response=await apiRequest<{items:BusinessItem[];total:number;totalRegistered:number;activeCount:number}>("/admin/businesses?"+query);
+      if(!response.data||current!==generation.current)return;
+      const {items,...next}=response.data;
+      if(currentPage>1&&!items.length&&next.total<=(currentPage-1)*pageSize){
+        setCurrentPage(Math.max(1,Math.ceil(next.total/pageSize)));return;
       }
-    } finally {
-      setIsLoading(false);
-    }
-  }, [statusFilter]);
+      setBusinesses(items);setSummary(next);
+    }catch{if(current===generation.current){setLoadError(true);setBusinesses([]);}}
+    finally{if(current===generation.current)setIsLoading(false);}
+  },[statusFilter,search,sort,currentPage,pageSize]);
 
-  useEffect(() => {
-    loadBusinesses();
-  }, [loadBusinesses]);
+  useEffect(()=>{
+    const timer=setTimeout(()=>void loadBusinesses(),200);
+    return ()=>{clearTimeout(timer);invalidate();};
+  },[loadBusinesses,invalidate]);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -110,41 +122,9 @@ export default function BusinessListPage() {
     return () => window.removeEventListener("click", handleOutsideClick);
   }, []);
 
-  // Filtered & Search Results
-  const filtered = useMemo(() => {
-    const q = search.toLowerCase().trim();
-    return businesses.filter((b) => {
-      const matchesSearch =
-        !q ||
-        b.name.toLowerCase().includes(q) ||
-        b.code.toLowerCase().includes(q) ||
-        (b.email && b.email.toLowerCase().includes(q)) ||
-        (b.phone && b.phone.toLowerCase().includes(q)) ||
-        (b.deactivationReason && b.deactivationReason.toLowerCase().includes(q));
-
-      const matchesStatus =
-        statusFilter === "all"
-          ? true
-          : statusFilter === "ACTIVE"
-          ? b.status === "ACTIVE"
-          : b.status !== "ACTIVE";
-
-      return matchesSearch && matchesStatus;
-    });
-  }, [businesses, search, statusFilter]);
-
-  // Paginated Slices
-  const totalItems = filtered.length;
-  const totalPages = Math.ceil(totalItems / pageSize) || 1;
-  const paginatedItems = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filtered.slice(start, start + pageSize);
-  }, [filtered, currentPage, pageSize]);
-
-  // Reset to page 1 on filter/search change
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search, statusFilter, pageSize]);
+  const totalItems=loadError?0:summary.total;
+  const totalPages=Math.max(1,Math.ceil(totalItems/pageSize));
+  const paginatedItems=businesses;
 
   // Open Deactivate Dialog
   const openDeactivateModal = (b: BusinessItem) => {
@@ -282,12 +262,14 @@ export default function BusinessListPage() {
     }
   };
 
-  const totalRegistered = businesses.length;
-  const activeCount = businesses.filter((b) => b.status === "ACTIVE").length;
-  const deactivatedCount = businesses.filter((b) => b.status !== "ACTIVE").length;
+  const totalRegistered = summary.totalRegistered;
+  const activeCount = summary.activeCount;
+  const deactivatedCount = totalRegistered-activeCount;
 
   return (
     <div className="max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+      {loadError&&<p role="alert" className="rounded-lg border border-red-100 bg-white p-3 text-sm text-red-700">Could not load businesses. <button className="underline" onClick={()=>void loadBusinesses()}>Try again</button></p>}
+      <div className="flex flex-wrap justify-end gap-2"><Link className="gk-action" href="/admin/reports?kind=registrations">Business registration report</Link></div>
       {/* 1. Header Bar */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-[#E0EBF7]">
         <div className="flex items-center gap-3">
@@ -333,7 +315,7 @@ export default function BusinessListPage() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <button
           type="button"
-          onClick={() => setStatusFilter("all")}
+          onClick={() => {setCurrentPage(1);setStatusFilter("all");}}
           className={`p-4 rounded-2xl border text-left transition-all ${
             statusFilter === "all"
               ? "border-[#2675C5] bg-[#EDF6FD] shadow-xs"
@@ -350,7 +332,7 @@ export default function BusinessListPage() {
 
         <button
           type="button"
-          onClick={() => setStatusFilter("ACTIVE")}
+          onClick={() => {setCurrentPage(1);setStatusFilter("ACTIVE");}}
           className={`p-4 rounded-2xl border text-left transition-all ${
             statusFilter === "ACTIVE"
               ? "border-emerald-500 bg-emerald-50 shadow-xs"
@@ -367,7 +349,7 @@ export default function BusinessListPage() {
 
         <button
           type="button"
-          onClick={() => setStatusFilter("INACTIVE")}
+          onClick={() => {setCurrentPage(1);setStatusFilter("INACTIVE");}}
           className={`p-4 rounded-2xl border text-left transition-all ${
             statusFilter === "INACTIVE"
               ? "border-red-500 bg-red-50 shadow-xs"
@@ -391,16 +373,20 @@ export default function BusinessListPage() {
             type="text"
             placeholder="Search by business name, code, email, phone, or reason..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {setCurrentPage(1);setSearch(e.target.value);}}
             className="w-full pl-9 pr-4 py-2 bg-[#F5F9FD] border border-[#E0EBF7] rounded-xl text-xs text-[#123D63] placeholder-[#64748B] focus:outline-none focus:ring-2 focus:ring-[#2675C5]"
           />
         </div>
 
         <div className="flex items-center gap-3 self-end sm:self-auto text-xs text-[#5A738E]">
           <span>Show:</span>
+          <select aria-label="Sort businesses" value={sort} onChange={event=>{setCurrentPage(1);setSort(event.target.value);}}
+            className="rounded-lg border border-blue-100 bg-white px-2 py-2 text-xs">
+            <option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="name">Name</option>
+          </select>
           <select
             value={pageSize}
-            onChange={(e) => setPageSize(Number(e.target.value))}
+            onChange={(e) => {setCurrentPage(1);setPageSize(Number(e.target.value));}}
             aria-label="Items per page"
             className="px-2.5 py-1.5 bg-[#F5F9FD] border border-[#E0EBF7] rounded-xl text-xs text-[#123D63] focus:outline-none focus:ring-2 focus:ring-[#2675C5]"
           >
@@ -444,7 +430,7 @@ export default function BusinessListPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {paginatedItems.map((b) => {
-                  const isActive = b.status === "ACTIVE";
+                  const isActive = b.isActive;
                   const isMenuOpen = openMenuId === b.id;
 
                   return (
@@ -653,7 +639,7 @@ export default function BusinessListPage() {
                 <textarea
                   rows={3}
                   required
-                  placeholder="e.g. Non-payment of subscription dues / Under compliance review"
+                  placeholder="e.g. Compliance review requested"
                   value={deactivationReason}
                   onChange={(e) => setDeactivationReason(e.target.value)}
                   className="w-full px-3 py-2 bg-[#F5F9FD] border border-[#E0EBF7] rounded-xl text-[#123D63] focus:outline-none focus:ring-2 focus:ring-red-500"
@@ -873,3 +859,5 @@ export default function BusinessListPage() {
     </div>
   );
 }
+
+export default function Page(){return <Suspense><BusinessListContent/></Suspense>;}

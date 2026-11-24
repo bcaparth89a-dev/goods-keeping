@@ -1,5 +1,8 @@
 "use client";
+import { InstructionsGate } from "@/components/instructions-gate";
+import { BrandLogo } from "@/shared/brand-logo";
 
+import { MaintenanceNotice } from "@/components/maintenance-notice";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiRequest, ApiError } from "@/lib/api-client";
@@ -138,7 +141,7 @@ export default function OwnerLayout({
   if (isChecking || !isAuthorized) {
     return (
       <div className="min-h-screen bg-[#F5F9FD] flex flex-col items-center justify-center text-[#123D63] space-y-4">
-        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#2675C5]" />
+        <BrandLogo variant="icon" className="h-16 w-16 rounded-xl bg-white" />
         <p className="text-xs text-[#5A738E] font-mono tracking-wider uppercase">
           Verifying Business Owner Session...
         </p>
@@ -148,10 +151,12 @@ export default function OwnerLayout({
 
   return (
     <OwnerContext.Provider value={{ user, business }}>
-      <div className="min-h-screen bg-[#F5F9FD] text-[#123D63] flex flex-col">
-        <BusinessNavbar user={user} business={business} />
-        <div className="flex-1 w-full">{children}</div>
-      </div>
+      <InstructionsGate key={user?.id+"."+business?.id} owner={true}>
+      <BusinessNavbar user={user} business={business}>
+        {business&&user&&<MaintenanceNotice key={business.id+"."+user.id} business={business.id} user={user.id}/>}
+        {children}
+      </BusinessNavbar>
+      </InstructionsGate>
     </OwnerContext.Provider>
   );
 }

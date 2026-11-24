@@ -14,7 +14,7 @@ import { contactSchema, goodSchema, nextSerial } from "./master.routes.js";
 
 const draft = z.object({
   mode: z.enum(["new", "transfer"]), date: z.string().date(),
-  contacts: z.array(contactSchema).max(500), goods: z.array(goodSchema).max(500),
+  contacts: z.array(contactSchema.refine(row=>row.type!=="WORKER"&&row.type!=="OTHER")).max(500), goods: z.array(goodSchema).max(500),
   balances: z.array(z.object({
     accountId: z.string().uuid(),
     amount: z.string().regex(/^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/),

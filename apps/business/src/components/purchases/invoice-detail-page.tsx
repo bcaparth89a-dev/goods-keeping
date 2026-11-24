@@ -1,4 +1,5 @@
 "use client";
+import { BrandLogo } from "@/shared/brand-logo";
 
 import { SaleInvoiceActions } from "./sale-invoice-actions";
 import { HelpIcon } from "@/components/help-icon";
@@ -244,13 +245,12 @@ export function InvoiceDetailPage({ role, module }: { role: "owner" | "partner";
       {/* Printable Invoice Container */}
       <div className="bg-white border border-[#E0EBF7] rounded-2xl p-6 sm:p-8 shadow-[0_2px_12px_rgba(18,61,99,0.04)] print:border-none print:shadow-none print:p-0 space-y-6">
         
+        <div className="flex items-center justify-end gap-2 text-xs text-slate-600"><BrandLogo variant="icon" className="h-8 w-8" decorative/>Generated with Goods Keeping</div>
         {/* Header: Business & Invoice Details */}
         <div className="flex flex-col sm:flex-row items-start justify-between gap-6 pb-6 border-b border-slate-100">
           <div className="space-y-1">
             <div className="flex items-center gap-2.5">
-              <div className="h-10 w-10 rounded-xl bg-[#123D63] text-white flex items-center justify-center font-bold text-lg">
-                GK
-              </div>
+
               <div>
                 <h2 className="text-xl font-bold text-[#123D63]">
                   {invoice.business?.name || t("business")}

@@ -1,3 +1,5 @@
+import { initialMaintenanceCycles } from "./maintenance.routes.js";
+import type { Prisma } from "@prisma/client";
 import { FastifyInstance } from "fastify";
 import { z } from "zod";
 import argon2 from "argon2";
@@ -84,6 +86,7 @@ const createGlobalUserSchema = z
     email: z.preprocess(emptyToUndefined, z.string().email("Valid email required").optional()),
     phone: z.preprocess(emptyToUndefined, z.string().optional()),
     password: z.string().min(6, "Password must be at least 6 characters"),
+    isActive:z.boolean().default(true),
     role: z.enum(["PLATFORM_ADMIN", "OWNER", "ACCOUNTING_PARTNER"]),
     businessId: z.preprocess(emptyToUndefined, z.string().uuid("Valid business ID required").optional()),
   })
@@ -151,9 +154,13 @@ export async function adminRoutes(fastify: FastifyInstance) {
   // List businesses with user counts, status and search
   // ==========================================
   fastify.get("/admin/businesses", async (request, reply) => {
-    const { search, status } = request.query as { search?: string; status?: string };
+    const directory = z.object({search:z.string().trim().max(120).optional(),status:z.string().max(20).optional(),
+      page:z.coerce.number().int().min(1).max(100000).optional(),limit:z.coerce.number().int().min(1).max(100).default(20),
+      sort:z.enum(["newest","oldest","name"]).default("newest")}).safeParse(request.query);
+    if(!directory.success)return sendError(reply,"Check business filters.",422);
+    const {search,status,page,limit,sort}=directory.data;
 
-    const where: any = {};
+    const where: Prisma.BusinessWhereInput = page ? {isDeleted:false} : {};
 
     if (search && search.trim()) {
       const q = search.trim();
@@ -165,13 +172,14 @@ export async function adminRoutes(fastify: FastifyInstance) {
       ];
     }
 
-    if (status && status !== "all") {
-      where.status = status;
-    }
+    if(status==="ACTIVE")Object.assign(where,{status:"ACTIVE",isActive:true});
+    else if(status==="INACTIVE")where.AND=[{OR:[{status:{not:"ACTIVE"}},{isActive:false}]}];
+    else if(status&&status!=="all")where.status=status;
 
     const businesses = await prisma.business.findMany({
       where,
-      orderBy: { createdAt: "desc" },
+      orderBy: sort==="name"?[{name:"asc"},{id:"asc"}]:[{createdAt:sort==="oldest"?"asc":"desc"},{id:"desc"}],
+      ...(page?{skip:(page-1)*limit,take:limit}:{}),
       include: {
         users: {
           select: {
@@ -235,6 +243,11 @@ export async function adminRoutes(fastify: FastifyInstance) {
       };
     });
 
+    if(page){
+      const [total,totalRegistered,activeCount]=await Promise.all([prisma.business.count({where}),prisma.business.count({where:{isDeleted:false}}),
+        prisma.business.count({where:{isDeleted:false,isActive:true,status:"ACTIVE"}})]);
+      return sendSuccess(reply,{items:formatted,total,totalRegistered,activeCount});
+    }
     return sendSuccess(reply, formatted);
   });
 
@@ -412,6 +425,8 @@ export async function adminRoutes(fastify: FastifyInstance) {
           isActive: true,
         },
       });
+
+      await initialMaintenanceCycles(tx,business.id);
 
       // 2. Create Owner Users
       const createdOwners = [];
@@ -1171,17 +1186,20 @@ export async function adminRoutes(fastify: FastifyInstance) {
       search?: string;
       startDate?: string;
       endDate?: string;
+      targetUserId?: string;
     };
 
     const page = Math.max(1, parseInt(query.page || "1", 10));
     const limit = Math.min(100, Math.max(1, parseInt(query.limit || "25", 10)));
     const skip = (page - 1) * limit;
 
-    const where: any = {};
+    const where: Prisma.AuditLogWhereInput = {NOT:{OR:[{action:{contains:"SUBSCRIPTION"}},{action:{contains:"BILLING_PLAN"}},{action:{contains:"PRICE_PLAN"}}]}};
 
     if (query.businessId && query.businessId !== "all") {
       where.businessId = query.businessId;
     }
+
+    if(query.targetUserId)where.AND=[{OR:[{userId:query.targetUserId},{entityType:"user",entityId:query.targetUserId}]}];
 
     if (query.userId) {
       where.userId = query.userId;
@@ -1212,11 +1230,10 @@ export async function adminRoutes(fastify: FastifyInstance) {
     if (query.startDate || query.endDate) {
       where.createdAt = {};
       if (query.startDate) {
-        where.createdAt.gte = new Date(query.startDate);
+        where.createdAt.gte = new Date(query.startDate+"T00:00:00+05:30");
       }
       if (query.endDate) {
-        const end = new Date(query.endDate);
-        end.setHours(23, 59, 59, 999);
+        const end = new Date(Date.parse(query.endDate+"T00:00:00+05:30")+86_400_000-1);
         where.createdAt.lte = end;
       }
     }
@@ -1295,6 +1312,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
       totalOwners,
       totalPartners,
       recentLogs,
+      recentBusinesses,
     ] = await Promise.all([
       prisma.business.count({ where: { isDeleted: false } }),
       prisma.business.count({ where: { isDeleted: false, isActive: true, status: "ACTIVE" } }),
@@ -1318,12 +1336,19 @@ export async function adminRoutes(fastify: FastifyInstance) {
         },
       }),
       prisma.auditLog.findMany({
+        where:{NOT:{OR:[{action:{contains:"SUBSCRIPTION"}},{action:{contains:"BILLING_PLAN"}},{action:{contains:"PRICE_PLAN"}}]}},
         take: 12,
         orderBy: { createdAt: "desc" },
         include: {
           business: { select: { id: true, name: true, code: true } },
           user: { select: { id: true, name: true, email: true, loginId: true } },
         },
+      }),
+      prisma.business.findMany({
+        where: { isDeleted: false },
+        take: 8,
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, name: true, code: true, status: true, isActive: true, createdAt: true },
       }),
     ]);
 
@@ -1356,6 +1381,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
       totalOwners,
       totalPartners,
       recentActivities: formattedActivities,
+      recentBusinesses,
     });
   });
 
@@ -1371,10 +1397,11 @@ export async function adminRoutes(fastify: FastifyInstance) {
       status?: string;
       page?: string;
       limit?: string;
+      sort?: string;
     };
 
-    const page = Math.max(1, parseInt(query.page || "1", 10));
-    const limit = Math.min(100, Math.max(1, parseInt(query.limit || "20", 10)));
+    const page = Math.min(100000,Math.max(1,parseInt(query.page||"1",10)||1));
+    const limit = Math.min(100, Math.max(1,parseInt(query.limit||"20",10)||20));
     const skip = (page - 1) * limit;
 
     const where: any = { isDeleted: false };
@@ -1409,13 +1436,14 @@ export async function adminRoutes(fastify: FastifyInstance) {
       };
     }
 
-    const [total, users, businesses] = await Promise.all([
+    const scope:Prisma.UserWhereInput={isDeleted:false,userRoles:where.userRoles,businessId:where.businessId};
+    const [total, users, businesses, statusCounts, newAccounts, platformAdmins, businessOwners, accountingPartners] = await Promise.all([
       prisma.user.count({ where }),
       prisma.user.findMany({
         where,
         skip,
         take: limit,
-        orderBy: { createdAt: "desc" },
+        orderBy: query.sort==="name"?[{name:"asc"},{id:"asc"}]:[{createdAt:query.sort==="oldest"?"asc":"desc"},{id:"desc"}],
         include: {
           business: { select: { id: true, name: true, code: true, status: true, isActive: true } },
           userRoles: { include: { role: true } },
@@ -1427,7 +1455,13 @@ export async function adminRoutes(fastify: FastifyInstance) {
         select: { id: true, name: true, code: true, status: true, isActive: true },
         orderBy: { name: "asc" },
       }),
+      prisma.user.groupBy({by:["isActive"],where:scope,_count:{_all:true}}),
+      prisma.user.count({where:{...scope,createdAt:{gte:new Date(Date.now()-30*86400000)}}}),
+      ...["PLATFORM_ADMIN","OWNER","ACCOUNTING_PARTNER"].map(name=>prisma.user.count({where:{isDeleted:false,
+        businessId:where.businessId,userRoles:{some:{role:{name}}}}})),
     ]);
+    const active=statusCounts.find(group=>group.isActive)?._count._all??0;
+    const inactive=statusCounts.find(group=>!group.isActive)?._count._all??0;
 
     const formattedUsers = users.map((u) => {
       const primaryRole = u.userRoles[0]?.role?.name || "ACCOUNTING_PARTNER";
@@ -1453,6 +1487,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
     return sendSuccess(reply, {
       items: formattedUsers,
       businesses,
+      summary:{active,inactive,newAccounts,platformAdmins,businessOwners,accountingPartners},
       pagination: {
         page,
         limit,
@@ -1526,7 +1561,7 @@ export async function adminRoutes(fastify: FastifyInstance) {
           phone: data.phone || null,
           passwordHash,
           ...(targetRole.name==="ACCOUNTING_PARTNER"&&{partnerTabs:[]}),
-          isActive: true,
+          isActive:data.isActive,
           userRoles: {
             create: { roleId: targetRole.id },
           },

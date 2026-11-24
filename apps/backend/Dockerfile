@@ -46,6 +46,9 @@ COPY --from=builder --chown=goodskeeping:nodejs /app/prisma ./prisma
 COPY --from=builder --chown=goodskeeping:nodejs /app/package.json ./package.json
 COPY --chown=goodskeeping:nodejs scripts/prepare-database.mjs ./scripts/prepare-database.mjs
 
+COPY --from=branding --chown=goodskeeping:nodejs . ./branding-assets
+ENV GK_BRANDING_DIR=/app/branding-assets
+
 USER goodskeeping
 
 EXPOSE 5000

@@ -13,7 +13,7 @@ import type { HelpTopic } from "@/lib/help-content";
 import { languageIndex, type Message } from "@/lib/i18n";
 import { indianStates, type MasterKind, type MasterRecord } from "@/lib/master-data";
 
-const emptyForm = { name: "", unit: "", note: "", address: "", state: "", mobile: "", type: "" };
+const emptyForm = { name: "", unit: "", note: "", address: "", state: "", mobile: "", type: "", otherType: "" };
 const pageSize = 15;
 
 function masterError(error: unknown): Message {
@@ -51,7 +51,7 @@ const contactTour: GuideStep[] = [
   { target: "master-list", title: "contactsList", description: "masterActionsHelp" },
 ];
 
-type TableColumn = { key: keyof typeof emptyForm | "serial"; topic: HelpTopic; label: Message; width: number };
+type TableColumn = { key: Exclude<keyof typeof emptyForm, "otherType"> | "serial"; topic: HelpTopic; label: Message; width: number };
 
 const serialColumn: TableColumn = { key: "serial", topic: "masterSerial", label: "invoiceRowNumber", width: 130 };
 const noteColumn: TableColumn = { key: "note", topic: "masterNote", label: "note", width: 195 };
@@ -165,7 +165,7 @@ export function MasterPage({ kind, owner }: { kind: MasterKind; owner: boolean }
     switch (field) {
       case "unitType": return record.unit ? t(record.unit) : "—";
       case "state": return stateLabel(record.state);
-      case "contactType": return record.type ? <span className="inline-block rounded-full bg-[#EAF4FC] px-2 py-1 text-xs font-semibold text-[#123D63]">{t(record.type)}</span> : t("masterUnclassified");
+      case "contactType": return record.type ? <span className="inline-block rounded-full bg-[#EAF4FC] px-2 py-1 text-xs font-semibold text-[#123D63]">{record.type === "OTHER" ? record.otherType || t("OTHER") : t(record.type)}</span> : t("masterUnclassified");
       default: return record[field] || "—";
     }
   };
@@ -178,7 +178,7 @@ export function MasterPage({ kind, owner }: { kind: MasterKind; owner: boolean }
     setEditing(record);
     setForm({
       name: record.name, unit: record.unit ?? "", note: record.note ?? "",
-      address: record.address ?? "", state: record.state ?? "", mobile: record.mobile ?? "", type: record.type ?? "",
+      address: record.address ?? "", state: record.state ?? "", mobile: record.mobile ?? "", type: record.type ?? "", otherType: record.otherType ?? "",
     });
     setError(null);
     setNotice(null);
@@ -193,6 +193,10 @@ export function MasterPage({ kind, owner }: { kind: MasterKind; owner: boolean }
       setError("masterInvalid");
       return;
     }
+    if (!archiveId && !goods && form.type === "OTHER" && !form.otherType.trim()) {
+      setError("otherContactType");
+      return;
+    }
     pending.current = true;
     setBusy(true);
     setError(null);
@@ -202,7 +206,7 @@ export function MasterPage({ kind, owner }: { kind: MasterKind; owner: boolean }
         method: archiveId ? "DELETE" : id ? "PATCH" : "POST",
         body: archiveId ? undefined : JSON.stringify(goods
           ? { name: form.name, unit: form.unit, note: form.note }
-          : { name: form.name, type: form.type, address: form.address, state: form.state, mobile: form.mobile, note: form.note }),
+          : { name: form.name, type: form.type, otherType: form.type === "OTHER" ? form.otherType : undefined, address: form.address, state: form.state, mobile: form.mobile, note: form.note }),
       });
       if (!response.success) throw Error("Operation failed");
       if (archiveId) {
@@ -249,10 +253,12 @@ export function MasterPage({ kind, owner }: { kind: MasterKind; owner: boolean }
       <option value="">{t("chooseState")}</option>{Object.entries(indianStates).map(([code, labels]) => <option key={code} value={code}>{labels[languageIndex[language]]}</option>)}
     </select>,
     mobile: <input id="master-mobile" aria-label={t("mobile")} type="tel" maxLength={24} className="entry-control" value={form.mobile} onChange={event => change("mobile", event.target.value)} />,
-    type: <select id="master-type" aria-label={t("contactType")} className="entry-control" value={form.type} onChange={event => change("type", event.target.value)}>
+    type: <><select id="master-type" aria-label={t("contactType")} className="entry-control" value={form.type} onChange={event => change("type", event.target.value)}>
       <option value="">{t("masterUnclassified")}</option>
-      {(["CUSTOMER", "SUPPLIER", "BOTH"] as const).map(type => <option key={type} value={type}>{t(type)}</option>)}
-    </select>,
+      {(["CUSTOMER", "SUPPLIER", "BOTH", "WORKER", "OTHER"] as const).map(type => <option key={type} value={type}>{t(type)}</option>)}
+    </select>{form.type === "OTHER" && <input className="entry-control mt-2" aria-label={t("otherContactType")}
+      placeholder={t("otherContactType")} maxLength={80} required value={form.otherType}
+      onChange={event => change("otherType", event.target.value)} />}</>,
     note: <textarea id="master-note" aria-label={t("masterNote")} rows={1} maxLength={2000} className="entry-control resize-y" value={form.note} onChange={event => change("note", event.target.value)} />,
   };
   const columnCount = tableColumns.length + 1;

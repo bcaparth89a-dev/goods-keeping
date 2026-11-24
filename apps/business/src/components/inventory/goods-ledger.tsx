@@ -1,4 +1,5 @@
 "use client";
+import { BrandLogo } from "@/shared/brand-logo";
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
@@ -290,6 +291,7 @@ export function GoodsLedgerProfile({ owner }: {owner:boolean}) {
     </div>
     <section className="hidden print:block" data-goods-statement>
       {printReport && <>
+        <BrandLogo variant="icon" className="h-9 w-9"/>
         <h2 className="font-semibold">{business?.name} · {t("ledgerStatement")}</h2>
         <p>{t("ledgerFrom")} {filters.from ?? dash} · {t("ledgerTo")} {filters.to ?? dash}</p>
         <p>{t("ledgerOpening")} {num(printReport.balances.openingQty)} Q / {num(printReport.balances.openingWeight)} W · {t("ledgerClosing")} {num(printReport.balances.closingQty)} Q / {num(printReport.balances.closingWeight)} W</p>

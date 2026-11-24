@@ -1,5 +1,7 @@
 "use client";
 
+import { BrandLogo } from "@help/brand-logo";
+
 import { useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { apiRequest } from "@/lib/api-client";
@@ -59,9 +61,7 @@ function AdminLoginForm() {
   return (
     <div className="min-h-screen bg-[#F5F9FD] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8 text-[#123D63]">
       <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
-        <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#2675C5] to-[#123D63] text-white font-bold text-xl shadow-lg shadow-[#2675C5]/25 mb-4">
-          GK
-        </div>
+        <BrandLogo className="mx-auto mb-3 h-36 w-52 sm:h-40 sm:w-60" priority/>
         <h1 className="text-2xl font-bold tracking-tight text-[#123D63]">
           Platform Administration
         </h1>

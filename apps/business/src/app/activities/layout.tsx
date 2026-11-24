@@ -1,4 +1,5 @@
 "use client";
+import { InstructionsGate } from "@/components/instructions-gate";
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -70,7 +71,7 @@ export default function ActivitiesLayout({
           return;
         }
 
-        if (userData.role === "OWNER" || userData.role === "ACCOUNTING_PARTNER") {
+        if (userData.role === "OWNER") {
           setUser(userData);
           setBusiness(businessData);
           setIsAuthorized(true);
@@ -158,9 +159,10 @@ export default function ActivitiesLayout({
   }
 
   return (
-    <div className="min-h-screen bg-[#F5F9FD] text-[#123D63] flex flex-col">
-      <BusinessNavbar user={user} business={business} />
-      <div className="flex-1 w-full">{children}</div>
-    </div>
+    <InstructionsGate key={user?.id+"."+business?.id} owner={true}>
+      <BusinessNavbar user={user} business={business}>
+        {children}
+      </BusinessNavbar>
+      </InstructionsGate>
   );
 }

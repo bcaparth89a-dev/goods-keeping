@@ -436,6 +436,7 @@ export default function BusinessDetailPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link className="gk-action" href={"/admin/maintenance?business="+business.id}>Annual maintenance</Link>
           <Link
             href={`/admin/activities?businessId=${business.id}`}
             className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-xl border border-[#E0EBF7] bg-white hover:bg-[#F5F9FD] text-[#123D63] transition-colors"

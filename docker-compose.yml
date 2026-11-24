@@ -37,6 +37,8 @@ services:
   goods-keeping-backend:
     build:
       context: ./apps/backend
+      additional_contexts:
+        branding: ./apps/business/public/branding
       dockerfile: Dockerfile
     container_name: goods-keeping-backend
     restart: unless-stopped
@@ -116,6 +118,7 @@ services:
       context: ./apps/admin
       additional_contexts:
         shared-help: ./apps/business/src/shared
+        branding: ./apps/business/public/branding
       dockerfile: Dockerfile
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:5001/api}

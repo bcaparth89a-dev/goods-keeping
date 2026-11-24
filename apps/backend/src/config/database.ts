@@ -9,21 +9,20 @@ declare global {
 export const prisma =
   global.__prisma ||
   new PrismaClient({
-    log: env.NODE_ENV === "development" ? ["query", "error", "warn"] : ["error"],
+    errorFormat: "minimal",
   });
 
 if (env.NODE_ENV !== "production") {
   global.__prisma = prisma;
 }
 
-export async function checkDatabaseConnection(): Promise<{ connected: boolean; latencyMs?: number; error?: string }> {
+export async function checkDatabaseConnection(): Promise<{ connected: boolean; latencyMs?: number }> {
   const start = Date.now();
   try {
     await prisma.$queryRaw`SELECT 1`;
     return { connected: true, latencyMs: Date.now() - start };
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Unknown database connection error";
-    return { connected: false, error: message };
+  } catch {
+    return { connected: false };
   }
 }
 

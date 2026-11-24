@@ -23,13 +23,15 @@ export const goodSchema = z.object({
 }).transform((input) => ({ ...input, kind: "goods" as const }));
 export const contactSchema = z.object({
   name,
-  type: z.enum(["CUSTOMER", "SUPPLIER", "BOTH", ""]).nullish(),
+  type: z.enum(["CUSTOMER", "SUPPLIER", "BOTH", "WORKER", "OTHER", ""]).nullish(),
+  otherType: z.string().trim().max(80).nullish(),
   note: optionalText,
   address: optionalText,
   state: z.union([z.enum(stateCodes), z.literal("")]).nullish(),
   mobile: z.string().transform((value) => value.trim().replace(/[\s()-]/g, "").replace(/^\+91(?=\d{10}$)/, ""))
     .refine((value) => !value || /^[6-9]\d{9}$/.test(value), { message: "INVALID_MOBILE" }).nullish(),
-}).transform((input) => ({ ...input, kind: "contacts" as const }));
+}).refine(input => input.type !== "OTHER" || Boolean(input.otherType), { path: ["otherType"], message: "Enter the other contact type" })
+  .transform(input => ({ ...input, kind: "contacts" as const, otherType: input.type === "OTHER" ? input.otherType : null }));
 
 const listQuery = z.object({
   search: z.string().trim().max(160).optional(),
@@ -125,7 +127,7 @@ export async function masterRoutes(app: FastifyInstance) {
                 select: { id: true },
               });
               if (collision) throw new ConflictError("A contact with this name already exists. Edit the existing record or distinguish both contacts by mobile number.");
-              const values = { ...common, address: input.address || null, state: input.state || null, mobile, type: input.type || null, note: input.note || null };
+              const values = { ...common, address: input.address || null, state: input.state || null, mobile, type: input.type || null, otherType: input.otherType ?? null, note: input.note || null };
               const before=id?await tx.contact.findFirst({where:{id,businessId,archivedAt:null}}):null;
               const after=id?await tx.contact.update({where:{id,businessId,archivedAt:null},data:values}):
                 await tx.contact.create({data:{...values,businessId,serialNumber:await nextSerial(tx,businessId,"CONTACTS")}});

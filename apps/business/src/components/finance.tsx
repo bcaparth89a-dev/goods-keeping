@@ -1,8 +1,11 @@
 "use client";
+import { analyticsWorkbook } from "@/lib/analytics-workbook";
+import { download } from "@/lib/report-download";
+import { BrandLogo } from "@/shared/brand-logo";
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect,useId,useState,type FormEvent } from "react";
+import { useEffect,useId,useRef,useState,type FormEvent } from "react";
 import { useQuery,useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { useLanguage } from "@/components/language-selector";
@@ -12,6 +15,7 @@ import { usePartnerContext } from "@/context/partner-context";
 import { SmartField } from "@/shared/smart-field";
 import { SuggestionInput } from "@/components/search-suggestions";
 import { ApiError,apiRequest } from "@/lib/api-client";
+import { financialTone } from "@/lib/final-accounts";
 import type { Message } from "@/lib/i18n";
 
 type Direction="IN"|"OUT"|"TRANSFER"|"OPENING";
@@ -44,8 +48,8 @@ const code=(direction:Direction,number:number)=>({IN:"R",OUT:"P",TRANSFER:"T",OP
 const link="font-semibold text-[#1e60a3] underline underline-offset-2";
 const control="entry-control";
 const button="entry-button";
-const positive="text-emerald-700";
-const negative="text-red-700";
+const positive="financial-incoming";
+const negative="financial-outgoing";
 const inputLine=(direction:Direction):Line=>({id:crypto.randomUUID(),category:direction==="IN"?"customerPayment":direction==="OUT"?"supplierPayment":direction==="OPENING"?"openingDebit":"transfer",particulars:"",mode:"cash",amount:""});
 async function get<T>(path:string,options?:RequestInit) {
   const res=await apiRequest<T>(path,options);
@@ -120,7 +124,7 @@ function InvoicePicker({owner,direction,party,editing,choose,serial,invoiceId}:{
   const {business,user}=useFinance(owner);
   const [q,setQ]=useState("");
   const [focus,setFocus]=useState(false);
-  const list=useQuery({queryKey:["finance-invoice-options",business?.id,user?.id,direction,party,editing,q],enabled:focus,queryFn:()=>get<Dues>("/finance/outstanding?"+new URLSearchParams({direction,...(party&&{partyId:party}),...(editing&&{editing}),q}))});
+  const list=useQuery({queryKey:["finance-invoice-options",business?.id,user?.id,direction,party,editing,q],enabled:focus,queryFn:()=>get<Dues>("/finance/outstanding?"+new URLSearchParams({direction,includePaid:"true",...(party&&{partyId:party}),...(editing&&{editing}),q}))});
   return <SmartField className={control} aria-label={t("ledgerInvoice")} value={focus?q:serial?"#"+serial:q}
     labels={{title:t("ledgerInvoice"),loading:t("masterLoading"),empty:t("ledgerEmpty"),error:t("ledgerLoadError")}}
     options={(list.data?.rows??[]).map(d=>({value:"#"+d.serial+" · "+d.partyName+" · "+d.invoiceId.slice(-8),detail:money(d.outstanding)}))} loading={list.isFetching} failed={list.isError}
@@ -194,7 +198,10 @@ export function FinanceEntry({owner,direction}:{owner:boolean;direction:Directio
   const {verify,prompt}=useEditVerification();
   const [unlocked,setUnlocked]=useState(false);
   const query=useQuery({queryKey:["finance-voucher",business?.id,edit],enabled:Boolean(edit&&unlocked&&can("accounting:edit")),queryFn:()=>get<Voucher>("/finance/vouchers/"+edit)});
-  if(!can("accounting:view")||!can(edit?"accounting:edit":"accounting:create"))return <p className="p-4">{t("masterDenied")}</p>;
+  if(!can("accounting:view")||(edit&&!can("accounting:edit")))return <p className="p-4">{t("masterDenied")}</p>;
+  if(!edit&&!can("accounting:create"))return direction==="IN"||direction==="OUT"?<main className="mx-auto max-w-[1536px] p-3 sm:p-5">
+    <MoneyRegisterHistory owner={owner} direction={direction}/>
+  </main>:<p className="p-4">{t("masterDenied")}</p>;
   if(edit&&!unlocked)return <main className="p-4">{prompt}<button type="button" className={button} onClick={()=>void verify(()=>setUnlocked(true))}>{t("editVerify")}</button></main>;
   if(edit&&!query.data)return <p className="p-4">{t(query.isError?"ledgerLoadError":"ledgerLoading")}</p>;
   if(query.data&&(query.data.direction!==direction||query.data.cancelledAt))return <p className="p-4">{t("finInvalid")}</p>;
@@ -210,13 +217,21 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
   const [destination,setDestination]=useState(existing?.destinationId??"");
   const [date,setDate]=useState(existing?.postedOn.slice(0,10)??day());
   const [reference,setReference]=useState(existing?.reference??"");
+  const [showReference,setShowReference]=useState(Boolean(existing?.reference));
   const [request,setRequest]=useState(()=>crypto.randomUUID());
   const [issue,setIssue]=useState<Message>();
+  const [saveIssue,setSaveIssue]=useState<{key:Message;field:string;rowId?:string;outstanding?:string}>();
+  const voucherForm=useRef<HTMLFormElement>(null);
+  useEffect(()=>{
+    if(saveIssue)voucherForm.current?.querySelector("[data-voucher-error]")?.scrollIntoView({block:"nearest"});
+  },[saveIssue]);
   const [saved,setSaved]=useState<Voucher>();
   const [busy,setBusy]=useState(false);
+  const submitting=useRef(false);
   const [dirty,setDirty]=useState(false);
   const [activeId,setActiveId]=useState(existing?.lines.find(row=>isSettlement(row.category))?.id);
   const [allocationPage,setAllocationPage]=useState(1);
+  const [receiptAmounts,setReceiptAmounts]=useState<Record<string,string>>({});
   const [selecting,setSelecting]=useState(false);
   const title=direction==="IN"?"finIn":direction==="OUT"?"finOut":direction==="OPENING"?"partyOpening":"finTransfer";
   const normallyCash=direction==="IN"||direction==="OUT";
@@ -231,12 +246,14 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
     queryFn:()=>get<Dues>("/finance/outstanding?"+allocationParams+"&page="+allocationPage)});
   const cashAccounts=available.filter(a=>a.kind==="CASH");
   const effectiveAccount=account||(!existing&&normallyCash&&lines.filter(x=>!isDiscount(x.category)).every(x=>x.mode==="cash")&&cashAccounts.length===1?cashAccounts[0].id:"");
+  const cashOnly=lines.some(row=>!isDiscount(row.category))&&lines.every(row=>isDiscount(row.category)||row.mode==="cash");
+  const autoCash=direction==="IN"&&!account&&cashOnly&&cashAccounts.length<=1;
   const selected=available.find(a=>a.id===effectiveAccount);
   const newLine=()=>({...inputLine(direction),mode:selected?.kind==="BANK"?"bankTransfer":"cash"});
   const preselected=useQuery({queryKey:["finance-prefill",prefill,partyId,direction,business?.id],enabled:!!prefill&&!!partyId&&normallyCash&&!!business?.id,
     queryFn:()=>get<Dues>("/finance/outstanding?"+new URLSearchParams({direction,partyId:partyId!,invoiceId:prefill!}))});
   const due=preselected.data?.rows.find(r=>r.invoiceId===prefill);
-  const change=(id:string,patch:Partial<Line>)=>{setDirty(true);setLines(values=>values.map(x=>x.id===id?{...x,...patch}:x));};
+  const change=(id:string,patch:Partial<Line>)=>{setDirty(true);setSaveIssue(undefined);setLines(values=>values.map(x=>x.id===id?{...x,...patch}:x));};
   const inScope=(line:Line)=>!!active&&line.partyId===selectedParty&&line.category===active.category;
   const allocated=(due:Due,except?:string)=>lines.reduce((sum,row)=>row.id!==except&&row.invoiceId===due.invoiceId&&row.partyId===due.partyId?sum+cents(row.amount):sum,0);
   const remaining=(due:Due,except?:string)=>cents(due.outstanding)-allocated(due,except);
@@ -350,7 +367,7 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
     }catch{setIssue("ledgerLoadError");}finally{setSelecting(false);}
   }
   const setAccountChoice=(id:string)=>{
-    setAccount(id);
+    setSaveIssue(undefined);setAccount(id);
     if(available.find(a=>a.id===id)?.kind==="CASH")setLines(rows=>rows.map(row=>({...row,mode:"cash"})));
     else if(id)setLines(rows=>rows.map(row=>({...row,mode:!row.mode||row.mode==="cash"?"bankTransfer":row.mode})));
   };
@@ -365,61 +382,106 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
     change(id,{mode});
   };
   async function save(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(busy||saved||selecting)return;
+    event.preventDefault();if(submitting.current||saved||selecting)return;
     const voucherLines=lines.filter(row=>{
       if(!row.invoiceId)return true;
       if(row.category===deductionCategory&&(!row.amount||/^0+(?:\.0+)?$/.test(row.amount)))return false;
       return !(row.category===paymentCategory&&/^0+(?:\.0+)?$/.test(row.amount)&&lines.some(deduction=>
         deduction.category===deductionCategory&&deduction.invoiceId===row.invoiceId&&deduction.partyId===row.partyId&&cents(deduction.amount)>0));
     });
-    setIssue(undefined);
-    if (!voucherLines.length || voucherLines.some(row=>isSettlement(row.category)&&(!row.invoiceId||!row.partyId)) ||
-      (!effectiveAccount && (direction==="OPENING" || voucherLines.some(row=>!isDiscount(row.category)))) ||
-      (direction==="TRANSFER" && (!destination || destination===effectiveAccount))) {setIssue("finInvalid");return;}
-    if(voucherLines.some(row=>!/^[0-9]{1,12}(\.[0-9]{1,2})?$/.test(row.amount)||Number(row.amount)<=0)){
-      setIssue("finAmountCheck");return;
+    setIssue(undefined);setSaveIssue(undefined);
+    const missingParty=voucherLines.find(row=>(isSettlement(row.category)||row.category==="advanceReceived"||row.category==="advancePaid")&&!row.partyId);
+    if(missingParty){setSaveIssue({key:"receiptParty",field:"party",rowId:missingParty.id});return;}
+    const missingInvoice=voucherLines.find(row=>isSettlement(row.category)&&!row.invoiceId);
+    if(missingInvoice){setSaveIssue({key:"receiptInvoice",field:"invoice",rowId:missingInvoice.id});return;}
+    if(!voucherLines.length || (direction==="TRANSFER"&&(!destination||destination===effectiveAccount))){setIssue("finInvalid");return;}
+    if(!date||date>day()){setSaveIssue({key:"receiptDate",field:"date"});return;}
+    if(!effectiveAccount&&!autoCash&&(direction==="OPENING"||voucherLines.some(row=>!isDiscount(row.category)))){
+      setSaveIssue({key:cashOnly?"receiptCashAccount":"receiptBankAccount",field:"account"});return;
     }
-    if (voucherLines.some(row=>{
-      const bound=allocation.data?.rows.find(d=>d.invoiceId===row.invoiceId&&d.partyId===row.partyId)?.outstanding??row.outstanding;
-      return bound!==undefined&&lines.reduce((sum,x)=>x.partyId===row.partyId&&x.invoiceId===row.invoiceId?sum+cents(x.amount):sum,0)>cents(bound);
-    })) {setIssue("finTooMuch");return;}
-    if (normallyCash&&!existing&&!reference.trim()&&voucherLines.some(row=>!isDiscount(row.category)&&["bankTransfer","upi","cheque"].includes(row.mode??""))) {setIssue("finReferenceRequired");return;}
+    const invalid=voucherLines.find(row=>!/^-?[0-9]{1,12}(\.[0-9]{1,2})?$/.test(row.amount)||Number(row.amount)===0||
+      ((!normallyCash||isDiscount(row.category))&&Number(row.amount)<0));
+    if(invalid){setSaveIssue({key:normallyCash?"moneyRegisterAmount":"finAmountCheck",field:"amount",rowId:invalid.id});return;}
+    // The server checks outstanding after looking up retries, so a committed payment can be confirmed after a timeout.
+    for(const [party,total] of Object.entries(receiptAmounts)){
+      const payments=voucherLines.filter(row=>row.category==="customerPayment"&&row.partyId===party);
+      if(total&&payments.length&&(!/^-?\d{1,12}(\.\d{1,2})?$/.test(total)||
+         payments.reduce((sum,row)=>sum+cents(row.amount),0)!==cents(total))){
+        setIssue("receiptUnallocatedError");return;
+      }
+    }
+    if (normallyCash&&!existing&&!reference.trim()&&voucherLines.some(row=>!isDiscount(row.category)&&["bankTransfer","upi","cheque"].includes(row.mode??""))) {
+      setSaveIssue({key:"finReferenceRequired",field:"reference"});return;
+    }
     const saveNew=(event.nativeEvent as SubmitEvent).submitter?.getAttribute("value")==="new";
-    setBusy(true);
+    submitting.current=true;setBusy(true);
     try{
       const result=await get<Voucher>("/finance/vouchers"+(existing?"/"+existing.id:""),{method:existing?"PATCH":"POST",body:JSON.stringify({
-        requestId:request,direction,accountId:effectiveAccount||null,destinationId:destination||null,date,reference,expectedUpdatedAt:existing?.updatedAt,
-        lines:voucherLines.map(row=>({...row,mode:isDiscount(row.category)||direction==="OPENING"?null:direction==="TRANSFER"?(selected?.kind==="CASH"?"cash":"bankTransfer"):
+        requestId:request,direction,accountId:autoCash?null:effectiveAccount||null,destinationId:destination||null,date,reference,expectedUpdatedAt:existing?.updatedAt,
+        lines:voucherLines.map(row=>({...row,partyName:row.partyName??undefined,note:row.note??undefined,mode:isDiscount(row.category)||direction==="OPENING"?null:direction==="TRANSFER"?(selected?.kind==="CASH"?"cash":"bankTransfer"):
           row.mode})),
       })});
-      for(const key of ["finance-report","finance-dues","finance-invoice-options","finance-parties","finance-prefill","party-ledger","party-ledger-profile","party-ledger-directory","finance-voucher"])void cache.invalidateQueries({queryKey:[key]});
+      for(const key of ["finance-accounts","finance-report","finance-dues","finance-invoice-options","finance-parties","finance-prefill","party-ledger","party-ledger-profile","party-ledger-directory","finance-voucher"])void cache.invalidateQueries({queryKey:[key]});
       if(saveNew&&!existing){setLines([newLine()]);setReference("");setRequest(crypto.randomUUID());setDirty(false);setActiveId(undefined);}
       else setSaved(result);
-    }catch(error){setIssue(error instanceof ApiError&&error.statusCode===422&&/outstanding/.test(error.message)?"finTooMuch":"finInvalid");}finally{setBusy(false); }
+    }catch(error){
+      const payload=error instanceof ApiError?error.data as {data?:{reason?:string;row?:number;outstanding?:string}}|undefined:undefined;
+      const failure=payload?.data;
+      const reasons:Record<string,[Message,string]>={
+        amount:["moneyRegisterAmount","amount"],party:["receiptParty","party"],invoice:["receiptInvoice","invoice"],
+        invoiceParty:["receiptInvoiceParty","invoice"],invoiceMissing:["receiptInvoiceMissing","invoice"],
+        date:["receiptDate","date"],invoiceDate:["receiptInvoiceDate","date"],openingDate:["receiptOpeningDate","date"],
+        account:["receiptAccount","account"],cashAccount:["receiptCashAccount","account"],bankAccount:["receiptBankAccount","account"],
+        reference:["finReferenceRequired","reference"],fullyPaid:["receiptFullyPaid","amount"],outstanding:["receiptOutstanding","amount"],
+        reversal:["receiptReversal","amount"],mode:["receiptMode","mode"],
+      };
+      const matched=failure?.reason&&reasons[failure.reason];
+      if(matched)setSaveIssue({key:matched[0],field:matched[1],rowId:failure.row===undefined?undefined:voucherLines[failure.row]?.id,outstanding:failure.outstanding});
+      else if(error instanceof ApiError&&error.statusCode===409)setIssue("receiptConflict");
+      else if(error instanceof ApiError&&error.statusCode>=400&&error.statusCode<500&&error.statusCode!==408)setIssue("receiptRejected");
+      else setIssue("receiptSaveFailed");
+    }finally{submitting.current=false;setBusy(false); }
   }
+  const fieldError=(field:string,rowId?:string)=>saveIssue?.field===field&&(!rowId||saveIssue.rowId===rowId)
+    ? <span data-voucher-error role="alert" className="mt-1 block text-sm text-red-700">{t(saveIssue.key)}{saveIssue.outstanding!==undefined&&" "+money(saveIssue.outstanding)}</span>:null;
   const partyLines=lines.filter(row=>row.partyId===selectedParty&&row.invoiceId&&sideOf(direction,row.category)===activeSide);
   const sumLines=(items:Line[])=>items.reduce((sum,line)=>sum+cents(line.amount),0);
   const partyCash=sumLines(partyLines.filter(line=>!isDiscount(line.category)));
+  const enteredReceipt=selectedParty?receiptAmounts[selectedParty]??"":"";
+  const allocatedReceipt=sumLines(partyLines.filter(line=>line.category==="customerPayment"));
   const partyCredits=sumLines(partyLines.filter(line=>isDiscount(line.category)));
   const stamp=existing?new Date(existing.postedAt):new Date();
   const dateOnly=new Date(date+"T00:00:00Z");
+  const cashTotal=sumLines(lines.filter(line=>!isDiscount(line.category)));
+  const requiresInvoice=lines.some(line=>isSettlement(line.category));
+  const movement=direction==="IN"?"finReceived":"finPaid";
   const titles:Message[]=["serial","finCategory","partyName","ledgerInvoice","finParticulars","finMode","amount","note","actions"];
   return <main className="mx-auto w-full min-w-0 max-w-[1536px] p-3 space-y-3 sm:p-5">
-    <h1 className="entry-panel p-3 text-lg font-semibold">{t(title)} · {name}</h1>
-    {!available.length&&<Link className={button} href={base+"/reports"}>{t("finAddAccount")}</Link>}
-    <form className="entry-panel min-w-0" onSubmit={save}>
-      <fieldset disabled={busy||selecting||!!saved} className="grid gap-2 p-3 sm:grid-cols-3 xl:grid-cols-6 text-xs">
+    {normallyCash ? <header className="money-register-sheet p-4 sm:p-5">
+      <h1 className="text-2xl font-bold">{t(title)} – {t(movement)}</h1>
+      <p className="mt-1">{t(direction==="IN"?"moneyRegisterInHint":"moneyRegisterOutHint")}</p>
+      <p className="mt-2 text-sm">{name} · <time dateTime={day()}>{day().split("-").reverse().join("-")}</time></p>
+      <MoneyRegisterToday owner={owner} direction={direction}/>
+    </header> : <h1 className="entry-panel p-3 text-lg font-semibold">{t(title)} · {name}</h1>}
+    {!available.length&&!autoCash&&<Link className={button} href={base+"/reports"}>{t("finAddAccount")}</Link>}
+    <form ref={voucherForm} className={normallyCash?"money-register-sheet min-w-0":"entry-panel min-w-0"} onSubmit={save}>
+      <fieldset disabled={busy||selecting||!!saved} className={normallyCash?"grid items-start gap-3 p-3 sm:grid-cols-3 text-sm":"grid gap-2 p-3 sm:grid-cols-3 xl:grid-cols-6 text-xs"}>
         <div>{t("finVoucher")}<strong className="block">{saved||existing?code(direction,(saved??existing)!.number):t("finAutomatic")}</strong></div>
-        <label>{t("date")}<input className={control} type="date" value={date} max={day()} required disabled={busy||!!saved} onChange={e=>{setDate(e.target.value);setDirty(true);}}/></label>
-        <div>{t("day")}<strong className="block">{date?new Intl.DateTimeFormat(language,{weekday:"long",timeZone:"UTC"}).format(dateOnly):"—"}</strong></div>
-        <div>{t("time")}<strong className="block">{new Intl.DateTimeFormat(language,{timeStyle:"medium",timeZone:"Asia/Kolkata"}).format(stamp)}</strong></div>
-        <AccountSelect label="finAccount" accounts={available} value={effectiveAccount} onChange={setAccountChoice}/>
+        <label>{t("date")}<input className={control} type="date" value={date} max={day()} required disabled={busy||!!saved} onChange={e=>{setDate(e.target.value);setDirty(true);setSaveIssue(undefined);}}/>{fieldError("date")}</label>
+        {!normallyCash&&<><div>{t("day")}<strong className="block">{date?new Intl.DateTimeFormat(language,{weekday:"long",timeZone:"UTC"}).format(dateOnly):"—"}</strong></div>
+        <div>{t("time")}<strong className="block">{new Intl.DateTimeFormat(language,{timeStyle:"medium",timeZone:"Asia/Kolkata"}).format(stamp)}</strong></div></>}
+        <div>{autoCash?<div className="text-sm">{t("finAccount")}<strong className="block">{cashAccounts[0]?.name??t("receiptCashAutomatic")}</strong></div>
+          :<AccountSelect label="finAccount" accounts={available} value={effectiveAccount} onChange={setAccountChoice}/>}
+          {fieldError("account")}
+        </div>
         {direction==="TRANSFER"&&<AccountSelect label="finDestination" accounts={available} value={destination} onChange={setDestination}/>}
-        <label>{t("finReference")}<input className={control} value={reference} maxLength={120} onChange={e=>setReference(e.target.value)}/></label>
+        {(!normallyCash||showReference||lines.some(row=>row.mode&&row.mode!=="cash"))&&<label>{t("finReference")}<input className={control} value={reference} maxLength={120} onChange={e=>{setReference(e.target.value);setSaveIssue(undefined);}}/>{fieldError("reference")}</label>}
+        {normallyCash&&!showReference&&!lines.some(row=>row.mode&&row.mode!=="cash")&&
+          <button type="button" className={link+" self-end justify-self-start"} onClick={()=>setShowReference(true)}>{t("finReference")}</button>}
       </fieldset>
       {due&&!dirty&&<button type="button" className={button+" m-2"} onClick={()=>pick(due)}>{t(direction==="IN"?"finCollect":"finPay")} · #{due.serial} · {due.partyName}</button>}
       <div id="finance-allocation-anchor" className="scroll-mt-64"/>
-      {active&&selectedParty&&isSettlement(active.category)&&!saved&&<section className="mx-3 mb-3 rounded-md border border-blue-100" aria-label={t("finAllocate")}>
+      {active&&selectedParty&&isSettlement(active.category)&&!saved&&<section className="mx-3 mb-3 rounded-md border border-stone-200" aria-label={t("finAllocate")}>
         <div className="flex flex-wrap gap-x-5 gap-y-2 p-3 text-xs">
           <div><h2 className="font-semibold text-sm">{allocation.data?.party?.name??active.partyName}</h2><span>{allocation.data?.party?.mobile??"—"}</span></div>
           <div><span>{t("finOutstanding")}</span><strong className="block">{money(allocation.data?.total)}</strong></div>
@@ -429,6 +491,14 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
             <button type="button" className={button} disabled={busy||selecting} onClick={()=>changeMode(active.id,allocation.data!.recentMode!)}>{t("finSuggestedMode")} · {t(("fin"+allocation.data.recentMode) as Message)}</button>}
         </div>
         <fieldset disabled={selecting||busy} className="min-w-0">
+          {direction==="IN"&&active.category==="customerPayment"&&<div className="flex flex-wrap items-end gap-3 px-3 pb-3 text-sm">
+            <label>{t("receiptExpected")}<input className={control+" max-w-36"} inputMode="text" value={enteredReceipt}
+              onChange={event=>{const value=event.target.value;if(/^-?\d{0,12}(?:\.\d{0,2})?$/.test(value)){
+                setReceiptAmounts(current=>({...current,[selectedParty]:value}));setIssue(undefined);
+              }}}/></label>
+            <span>{t("receiptAllocated")} <strong>{money(allocatedReceipt/100)}</strong></span>
+            <span>{t("receiptUnallocated")} <strong>{money(enteredReceipt?(cents(enteredReceipt)-allocatedReceipt)/100:null)}</strong></span>
+          </div>}
           <div className="flex flex-wrap gap-1 px-3 pb-2">
             <button type="button" className={button} disabled={!allocation.data?.count} onClick={()=>void selectAll()}>{t("finSelectAll")}</button>
             <button type="button" className={button} onClick={clearAllocations}>{t("finClearSelection")}</button>
@@ -448,7 +518,7 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
                   <td><div className="inline-flex items-center gap-2">
                     <input type="checkbox" checked={!!row} disabled={!row&&(d.date.slice(0,10)>date||left<=0)} onChange={()=>toggleInvoice(d,row)}
                       aria-label={t(activeSide==="IN"?"finCollect":"finPay")+" #"+d.serial+" · "+d.date.slice(0,10)}/>
-                    {row?<input className={control+" max-w-32 text-end"} inputMode="decimal" value={row.amount}
+                    {row?<input className={control+" max-w-32 text-end"} inputMode="text" value={row.amount}
                       aria-label={t("amount")+" #"+d.serial+" · "+d.date.slice(0,10)} onChange={e=>change(row.id,{amount:e.target.value})}/>:
                       <button type="button" className={link+" text-xs"} disabled={d.date.slice(0,10)>date||left<=0} onClick={()=>toggleInvoice(d)}>{t(activeSide==="IN"?"finCollect":"finPay")}</button>}
                   </div></td>
@@ -471,47 +541,58 @@ function VoucherForm({owner,direction,existing,name,base,prefill,partyId}:{owner
         </fieldset>
       </section>}
       <fieldset disabled={busy||selecting||!!saved} className="min-w-0">
-        <div className="invoice-scroll"><table className="invoice-grid goods-ledger-grid min-w-[1030px]">
-          <thead><tr>{titles.map(key=><th key={key}>{t(key)}</th>)}</tr></thead>
-          <tbody>{lines.map((row,i)=>{
+        <div className="invoice-scroll" role="region" aria-label={t("moneyRegisterEntries")} tabIndex={0}><table className={"invoice-grid goods-ledger-grid "+(normallyCash?"money-entry-grid":"min-w-[1030px]")}>
+          <thead><tr>{titles.map(key=><th scope="col" key={key} hidden={normallyCash&&key==="ledgerInvoice"&&!requiresInvoice}>{t(normallyCash&&key==="finCategory"?"moneyRegisterType":key)}</th>)}</tr></thead>
+          <tbody onKeyDown={event=>{
+            if(!normallyCash||event.key!=="Enter"||event.defaultPrevented||event.nativeEvent.isComposing||
+              !(event.target instanceof HTMLInputElement)||event.target.getAttribute("role")==="combobox")return;
+            event.preventDefault();
+            const fields=Array.from(event.currentTarget.querySelectorAll<HTMLElement>("input, select")).filter(field=>field.getClientRects().length);
+            (fields[fields.indexOf(event.target)+1]??event.currentTarget.closest("fieldset")?.querySelector<HTMLElement>("[data-add-money]"))?.focus();
+          }}>{lines.map((row,i)=>{
             const discount=isDiscount(row.category);
             const side=sideOf(direction,row.category);
             const restricted=isSettlement(row.category)||row.category==="advanceReceived"||row.category==="advancePaid";
             const partyLabel=!restricted?"partyName":side==="IN"?"CUSTOMER":"SUPPLIER";
             return <tr className="invoice-item" key={row.id}><th scope="row">{i+1}</th>
-              <td><select className={control} aria-label={t("finCategory")} value={row.category} onChange={e=>{change(row.id,{category:e.target.value,partyId:undefined,partyName:undefined,invoiceId:undefined,invoiceSerial:undefined,outstanding:undefined,amount:row.invoiceId?"":row.amount});setActiveId(row.id);setAllocationPage(1);}}>
+              <td data-label={t("moneyRegisterType")}><select className={control} aria-label={t("finCategory")} value={row.category} onChange={e=>{change(row.id,{category:e.target.value,partyId:undefined,partyName:undefined,invoiceId:undefined,invoiceSerial:undefined,outstanding:undefined,amount:row.invoiceId?"":row.amount});setActiveId(row.id);setAllocationPage(1);}}>
                 {choices[direction].filter(c=>direction!=="OUT"||!(expenseChoices as readonly string[]).includes(c)).map(c=><option key={c} value={c}>{t(c)}</option>)}
                 {direction==="OUT"&&<optgroup label={t("finExpenseTypes")}>{expenseChoices.map(c=><option key={c} value={c}>{t(c)}</option>)}</optgroup>}</select></td>
-              <td>{normallyCash?<><PartyPicker owner={owner} value={row.partyName??""} direction={restricted?side:undefined} label={partyLabel} onChange={(name,id)=>{change(row.id,{partyName:name,partyId:id,invoiceId:undefined,invoiceSerial:undefined,outstanding:undefined,amount:row.invoiceId?"":row.amount});setActiveId(row.id);setAllocationPage(1);}}/>
-                {row.partyId&&isSettlement(row.category)&&<button type="button" className={link+" text-xs"} onClick={()=>{setActiveId(row.id);setAllocationPage(1);}}>{t("finAllocate")}</button>}</>:"—"}</td>
-              <td>{isSettlement(row.category)?<InvoicePicker owner={owner} direction={side} party={row.partyId} editing={existing?.id} choose={d=>pick(d,row.id)} serial={row.invoiceSerial} invoiceId={row.invoiceId}/>:"—"}</td>
-              <td><input className={control} value={row.particulars} maxLength={200} aria-label={t("finParticulars")} onChange={e=>change(row.id,{particulars:e.target.value})}/></td>
-              <td>{discount?t("finNonCash"):!normallyCash?"—":<select className={control} aria-label={t("finMode")}
+              <td data-label={t(partyLabel)}>{normallyCash?<><PartyPicker owner={owner} value={row.partyName??""} direction={restricted?side:undefined} label={partyLabel} onChange={(name,id)=>{change(row.id,{partyName:name,partyId:id,invoiceId:undefined,invoiceSerial:undefined,outstanding:undefined,amount:row.invoiceId?"":row.amount});setActiveId(row.id);setAllocationPage(1);}}/>
+                {row.partyId&&isSettlement(row.category)&&<button type="button" className={link+" text-xs"} onClick={()=>{setActiveId(row.id);setAllocationPage(1);}}>{t("finAllocate")}</button>}</>:"—"}{fieldError("party",row.id)}</td>
+              <td data-label={t("ledgerInvoice")} hidden={normallyCash&&!requiresInvoice}>{isSettlement(row.category)?<InvoicePicker owner={owner} direction={side} party={row.partyId} editing={existing?.id} choose={d=>pick(d,row.id)} serial={row.invoiceSerial} invoiceId={row.invoiceId}/>:"—"}{fieldError("invoice",row.id)}</td>
+              <td data-label={t("finParticulars")}><input className={control} value={row.particulars} maxLength={200} aria-label={t("finParticulars")} onChange={e=>change(row.id,{particulars:e.target.value})}/></td>
+              <td data-label={t("finMode")}>{discount?t("finNonCash"):!normallyCash?"—":<select className={control} aria-label={t("finMode")}
                 value={row.mode??"cash"} onChange={e=>changeMode(row.id,e.target.value)}>
-                {modes.map(m=><option key={m} value={m}>{t(`fin${m}`)}</option>)}</select>}</td>
-              <td><input className={control+" min-w-28 text-end"} inputMode="decimal" value={row.amount} aria-label={t("amount")} onChange={e=>change(row.id,{amount:e.target.value})}/></td>
-              <td><input className={control} value={row.note??""} maxLength={500} aria-label={t("note")} onChange={e=>change(row.id,{note:e.target.value})}/></td>
+                {modes.map(m=><option key={m} value={m}>{t(`fin${m}`)}</option>)}</select>}{fieldError("mode",row.id)}</td>
+              <td data-label={t("amount")}><input className={control+" min-w-28 text-end"} inputMode={normallyCash?"text":"decimal"} value={row.amount} aria-label={t("amount")} onChange={e=>change(row.id,{amount:e.target.value})}/>{fieldError("amount",row.id)}</td>
+              <td data-label={t("note")}><input className={control} value={row.note??""} maxLength={500} aria-label={t("note")} onChange={e=>change(row.id,{note:e.target.value})}/></td>
               <td><button type="button" className={button} disabled={lines.length<=1} aria-label={t("remove")} onClick={()=>removeAllocation(row)}><Trash2 size={15}/></button></td>
             </tr>;
           })}</tbody>
-          <tfoot><tr>{titles.map((key,i)=>i===0?<th key={key}>{t("invoiceTotal")}</th>:<td key={key} className="text-end">{key==="amount"?money(lines.filter(x=>!isDiscount(x.category)).reduce((sum,x)=>sum+Math.round((Number(x.amount)||0)*100),0)/100):"—"}</td>)}</tr></tfoot>
+          {!normallyCash&&<tfoot><tr>{titles.map((key,i)=>i===0?<th key={key}>{t("invoiceTotal")}</th>:<td key={key} className="text-end">{key==="amount"?money(lines.filter(x=>!isDiscount(x.category)).reduce((sum,x)=>sum+Math.round((Number(x.amount)||0)*100),0)/100):"—"}</td>)}</tr></tfoot>}
         </table></div>
         <div className="flex flex-wrap items-center justify-between gap-2 p-3">
-          <p className="text-xs">{t("finSettlementRules")}</p>
-          {normallyCash&&<button type="button" className={button} disabled={lines.length>=40} onClick={()=>setLines(rows=>[...rows,newLine()])}>{t("invoiceAddItem")}</button>}
+          <p className="text-sm">{normallyCash?<><strong className={financialTone(cashTotal,direction==="IN"?"incoming":"outgoing")}>{t(movement)} {money(cashTotal/100)}</strong>{lines.some(line=>isDiscount(line.category))&&<span className="ms-3">{t("finDeductionTotal")} {money(sumLines(lines.filter(line=>isDiscount(line.category)))/100)}</span>}</>:t("finSettlementRules")}</p>
+          {normallyCash&&<button type="button" data-add-money className={button} disabled={lines.length>=40} onClick={()=>{setLines(rows=>[...rows,newLine()]);requestAnimationFrame(()=>document.querySelector<HTMLSelectElement>(".money-entry-grid tbody tr:last-child select")?.focus());}}>{t("moneyRegisterAdd")}</button>}
         </div>
       </fieldset>
+      {saveIssue&&!saveIssue.rowId&&["amount","party","invoice","mode"].includes(saveIssue.field)&&<p role="alert" className="px-3 text-red-700">{t(saveIssue.key)}</p>}
       {issue&&<p role="alert" className="px-3 text-sm text-red-700">{t(issue)}</p>}
-      {saved&&<p role="status" className="px-3 text-emerald-700">{t("finSaved")} {code(direction,saved.number)}</p>}
+      {saved&&<p role="status" className="px-3 text-emerald-700">{t(normallyCash?"moneyRegisterSaved":"finSaved")} {code(direction,saved.number)}</p>}
       <footer className="flex flex-wrap justify-end gap-2 p-3">
         <Link className={button} href={base+(direction==="IN"?"/aavak-report":direction==="OUT"?"/javak-report":"/reports")}>{t(saved?"finReports":"cancel")}</Link>
-        {!existing&&!saved&&<button type="submit" className={button} value="new" disabled={busy}>{t("invoiceSaveNew")}</button>}
-        {saved&&!existing&&<button type="button" className={button} onClick={()=>{setSaved(undefined);setLines([newLine()]);setRequest(crypto.randomUUID());setReference("");setDirty(false);setActiveId(undefined);}}>{t("invoiceSaveNew")}</button>}
-        {!saved&&<button type="submit" className={button+" entry-button-primary"} disabled={busy}>{t(busy?"saving":"save")}</button>}
+        {!normallyCash&&!existing&&!saved&&<button type="submit" className={button} value="new" disabled={busy}>{t("invoiceSaveNew")}</button>}
+        {saved&&!existing&&<button type="button" className={button} onClick={()=>{setSaved(undefined);setLines([newLine()]);setRequest(crypto.randomUUID());setReference("");setShowReference(false);setReceiptAmounts({});setDate(day());setDirty(false);setActiveId(undefined);}}>{t(normallyCash?"moneyRegisterNew":"invoiceSaveNew")}</button>}
+        {!saved&&<button type="submit" className={button+" entry-button-primary"} disabled={busy||selecting||accounts.isPending}>{t(busy?"saving":normallyCash?"moneyRegisterSave":"save")}</button>}
       </footer>
-      {normallyCash&&<p className="px-3 pb-3 text-sm font-semibold">{t("finCashTotal")} {money(sumLines(lines.filter(line=>!isDiscount(line.category)))/100)} · {t("finDeductionTotal")} {money(sumLines(lines.filter(line=>isDiscount(line.category)))/100)}</p>}
+
     </form>
-    {normallyCash&&!existing&&!saved&&<DuePartyList owner={owner} direction={direction} onSelect={chooseDueParty}/>}
+    {normallyCash&&<MoneyRegisterHistory owner={owner} direction={direction}/>}
+    {normallyCash&&!existing&&!saved&&<details className="money-register-sheet p-3">
+      <summary className="cursor-pointer font-semibold">{t(direction==="IN"?"finCollectFrom":"finPayTo")}</summary>
+      <DuePartyList owner={owner} direction={direction} onSelect={chooseDueParty}/>
+    </details>}
   </main>;
 }
 
@@ -524,6 +605,118 @@ function dates(preset:string){
   if(preset==="year"){const year=start.getUTCFullYear()-(start.getUTCMonth()<3?1:0);start.setUTCFullYear(year,3,1);}
   return ["today","yesterday","week","month","previous","year"].includes(preset)?{from:start.toISOString().slice(0,10),to:end.toISOString().slice(0,10)}:{};
 }
+const registerPeriods = {
+  today:"carateToday", yesterday:"carateYesterday", month:"carateMonth", custom:"moneyRegisterDate",
+} as const;
+
+function useMoneyRegister(owner:boolean,direction:"IN"|"OUT",range:{from?:string;to?:string;partyId?:string;mode?:string;q?:string},page:number){
+  const {business,user}=useFinance(owner);
+  return useQuery({
+    queryKey:["finance-report","money-register",business?.id,user?.id,direction,range,page],
+    enabled:Boolean(business?.id&&range.from),
+    queryFn:()=>get<Report>("/finance/report?"+new URLSearchParams({from:range.from??"",to:range.to??"",
+      ...(range.partyId&&{partyId:range.partyId}),...(range.mode&&{mode:range.mode}),...(range.q&&{q:range.q}),
+      report:"flow",direction,page:String(page)})),
+  });
+}
+
+function MoneyRegisterToday({owner,direction}:{owner:boolean;direction:"IN"|"OUT"}){
+  const {t}=useLanguage();
+  const {data}=useMoneyRegister(owner,direction,dates("today"),1);
+  if(!data)return null;
+  return <p className="mt-3 flex flex-wrap gap-4 border-t border-stone-200 pt-3 text-sm">
+    <strong>{t("carateToday")}</strong>
+    <span>{t("moneyRegisterEntries")} <strong>{data.totals.count}</strong></span>
+    <span>{t(direction==="IN"?"finReceived":"finPaid")} <strong>{money(direction==="IN"?data.totals.received:data.totals.paid)}</strong></span>
+  </p>;
+}
+
+function MoneyRegisterHistory({owner,direction}:{owner:boolean;direction:"IN"|"OUT"}){
+  const {t,language}=useLanguage();
+  const {base,can}=useFinance(owner);
+  const [period,setPeriod]=useState<keyof typeof registerPeriods>("today");
+  const [date,setDate]=useState(day);
+  const [page,setPage]=useState(1);
+  const [customer,setCustomer]=useState({name:"",id:""});
+  const [paymentMode,setPaymentMode]=useState("");
+  const [voucher,setVoucher]=useState("");
+  const [voucherFilter,setVoucherFilter]=useState("");
+  const range={...(period==="custom"?{from:date,to:date}:dates(period)),
+    ...(customer.id&&{partyId:customer.id}),...(paymentMode&&{mode:paymentMode}),...(voucherFilter&&{q:voucherFilter})};
+  const columns:Message[]=direction==="IN"?["date","finVoucher","partyName","ledgerInvoice","finParticulars","finMode","amount","note","actions"]:
+    ["date","finVoucher","partyName","finParticulars","amount","actions"];
+  const reportLink=base+(direction==="IN"?"/aavak-report":"/javak-report");
+  const entryLink=base+(direction==="IN"?"/aavak":"/javak");
+  const movement=direction==="IN"?"finReceived":"finPaid";
+  const query=useMoneyRegister(owner,direction,range,page);
+  const data=query.data;
+  const format=new Intl.DateTimeFormat(language,{dateStyle:"medium",timeZone:"UTC"});
+  return <section className="money-register-sheet" aria-labelledby="money-register-history">
+    <header className="flex flex-wrap items-center justify-between gap-3 p-3">
+      <h2 id="money-register-history" className="text-lg font-semibold">{t("moneyRegisterHistory")}</h2>
+      <div className="flex flex-wrap items-center gap-2">
+        {(Object.keys(registerPeriods) as Array<keyof typeof registerPeriods>).map(value=>
+          <button key={value} type="button" className={button} aria-pressed={period===value}
+            onClick={()=>{setPeriod(value);setPage(1);}}>{t(registerPeriods[value])}</button>)}
+        {period==="custom"&&<input className={control+" w-auto"} type="date" aria-label={t("moneyRegisterDate")}
+          max={day()} value={date} onChange={event=>{setDate(event.target.value);setPage(1);}}/>}
+      </div>
+    </header>
+    {direction==="IN"&&<form className="flex flex-wrap items-end gap-3 px-3 pb-3" onSubmit={event=>{
+      event.preventDefault();setVoucherFilter(voucher.trim());setPage(1);
+    }}>
+      <div><span className="block text-sm">{t("CUSTOMER")}</span>
+        <PartyPicker owner={owner} value={customer.name} label="CUSTOMER" onChange={(name,id)=>{
+          setCustomer({name,id:id??""});setPage(1);
+        }}/></div>
+      <label className="text-sm">{t("finMode")}<select className={control} value={paymentMode}
+        onChange={event=>{setPaymentMode(event.target.value);setPage(1);}}>
+        <option value="">{t("carateAll")}</option>{modes.map(mode=><option value={mode} key={mode}>{t(("fin"+mode) as Message)}</option>)}
+      </select></label>
+      <label className="text-sm">{t("finVoucher")}<input className={control} value={voucher} maxLength={160}
+        onChange={event=>setVoucher(event.target.value)}/></label>
+      <button type="submit" className={button}>{t("search")}</button>
+    </form>}
+    <div className="invoice-scroll" role="region" aria-labelledby="money-register-history" tabIndex={0}>
+      <table className="invoice-grid goods-ledger-grid min-w-[38rem]">
+        <thead><tr>{columns.map(label=>
+          <th scope="col" key={label}>{t(label)}</th>)}</tr></thead>
+        <tbody>{data?.rows.map(row=><tr key={row.id}>
+          <td>{format.format(new Date(row.day))}</td>
+          <td>{code(direction,row.number)}</td>
+          <td>{row.party||"—"}</td>
+          {direction==="IN"&&<td>{row.serial?"#"+row.serial:"—"}</td>}
+          <td>{row.particulars||t(row.category as Message)}</td>
+          {direction==="IN"&&<td>{row.mode?t(("fin"+row.mode) as Message):t("finNonCash")}</td>}
+          <td className="text-end tabular-nums">{money(row.amount)}</td>
+          {direction==="IN"&&<td>{row.note||"—"}</td>}
+          <td>
+            <details>
+              <summary className={link+" cursor-pointer"}>{t("viewMaster")}</summary>
+              <div className="mt-1 space-y-1 text-sm">
+                <div>{t("moneyRegisterType")} · {t(row.category as Message)}</div>
+                <div>{t("finMode")} · {row.mode?t(("fin"+row.mode) as Message):t("finNonCash")}</div>
+                {row.serial&&<div>{t("ledgerInvoice")} · #{row.serial}</div>}
+                {row.reference&&<div>{t("finReference")} · {row.reference}</div>}
+                {row.note&&<div>{t("note")} · {row.note}</div>}
+              </div>
+            </details>
+            {can("accounting:edit")&&<Link className={link} href={entryLink+"?edit="+row.voucherId}>{t("editMaster")}</Link>}
+          </td>
+        </tr>)}
+        {!data?.rows.length&&<tr><td colSpan={columns.length} role="status">{t(!range.from?"moneyRegisterDate":query.isError?"ledgerLoadError":query.isPending?"ledgerLoading":"ledgerEmpty")}</td></tr>}
+        </tbody>
+      </table>
+    </div>
+    <footer className="flex flex-wrap items-center gap-4 p-3 text-sm">
+      {data&&<><span>{t("moneyRegisterEntries")} <strong>{data.totals.count}</strong></span>
+        <span>{t(movement)} <strong>{money(direction==="IN"?data.totals.received:data.totals.paid)}</strong></span></>}
+      <Link className={link+" ms-auto"} href={reportLink}>{t(direction==="IN"?"finInReport":"finOutReport")}</Link>
+    </footer>
+    {data&&(page>1||data.totals.count>data.pageSize)&&<Pager page={page} count={data.totals.count} size={data.pageSize} go={setPage}/>}
+  </section>;
+}
+
 const periods={all:"carateAll",today:"carateToday",yesterday:"carateYesterday",week:"carateWeek",month:"carateMonth",previous:"finPreviousMonth",year:"finYear",custom:"carateCustom"} as const;
 function Accounts({owner,accounts,changed}:{owner:boolean;accounts:Account[];changed:()=>void}){
   const {t}=useLanguage();
@@ -558,7 +751,8 @@ export function FinanceReports({owner,initial="finSummary"}:{owner:boolean;initi
   const active=keys.includes(viewKey as ReportKey)?viewKey as ReportKey:initial;
   if(!can("accounting:view"))return <p className="p-4">{t("masterDenied")}</p>;
   return <main className="finance-print mx-auto w-full min-w-0 max-w-[1536px] p-3 space-y-3 sm:p-5">
-    <header className="entry-panel p-3"><h1 className="text-lg font-semibold">{t(active)} · {business?.name}</h1></header>
+    <header className="entry-panel flex flex-wrap items-center justify-between gap-2 p-3"><h1 className="text-lg font-semibold">{t(active)} · {business?.name}</h1>
+      {initial==="finSummary"&&<Link href={base+"/reports/final-accounts"} className={button}>{t("finalAccountsNav")}</Link>}</header>
     <nav aria-label={t("finReports")} className="entry-panel flex flex-wrap gap-1 p-2 print:hidden">
       {keys.map(k=><Link className={button+(active===k?" entry-button-primary":"")} href={base+(k==="finInReport"?"/aavak-report":k==="finOutReport"?"/javak-report":"/reports?report="+k)} key={k}>{t(k)}</Link>)}
     </nav>
@@ -611,7 +805,7 @@ function TransactionReport({owner,view,partyId,initialSearch}:{owner:boolean;vie
     const values={...fields,...dates(preset),...(selected&&{accountId:selected}),...(party.id&&{partyId:party.id})};
     setFilters(values as Record<string,string>);setPage(1);
   }
-  async function exportReport(format:"print"|"csv"){
+  async function exportReport(format:"print"|"csv"|"xlsx"){
     setIssue(undefined);setBusy(true);
     try{
       const all=await get<Report>("/finance/report?"+queryString(1,1000));
@@ -628,6 +822,20 @@ function TransactionReport({owner,view,partyId,initialSearch}:{owner:boolean;vie
           i===4&&row.direction!=="OPENING"?row.debitCash:i===5&&row.direction!=="OPENING"?row.creditCash:i===6?row.runningBalance:value
           : i===8?row.amount:value)),
       ];
+      if(format==="xlsx"){
+        const heading=rows.length-all.rows.length-1;
+        const numericColumns=book?[4,5,6]:[8];
+        const formats:Record<string,{tone:string}>={};
+        const workbookRows=rows.map((row,index)=>row.map((value,column)=>{
+          if(index<=heading||!numericColumns.includes(column)||!/^[-+]?\d+(\.\d+)?$/.test(value)||Math.abs(Number(value))>=1e13)return value;
+          formats[index+":"+column]={tone:"financial-neutral"};
+          return Number(value);
+        }));
+        download("GoodsKeeping_"+t(view).replace(/[^a-zA-Z0-9]+/g,"_")+"_"+(filters.to??day())+".xlsx",
+          analyticsWorkbook(workbookRows,heading,{name:"Register",orientation:"landscape",formats}),
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        return;
+      }
       const safe=(value:string)=>'"'+(/^[\s]*[=+\-@\t\n\r]/.test(value)&&!/^[-+]?\d+(\.\d+)?$/.test(value)?"'"+value:value).replaceAll('"','""')+'"';
       const blob=new Blob(["\uFEFF",rows.map(row=>row.map(safe).join(",")).join("\r\n")],{type:"text/csv;charset=utf-8"});
       const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=view+".csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -645,8 +853,8 @@ function TransactionReport({owner,view,partyId,initialSearch}:{owner:boolean;vie
     <thead><tr>{columns.filter(k=>!paper||k!=="actions").map(k=><th key={k}>{t(k)}</th>)}</tr></thead>
     <tbody>{data?.rows.map(row=><tr className="invoice-item" key={row.id}>{output(row).map((v,i)=>{
       const numeric=book?i>=4:i===8;
-      const shade=book?(i===4?positive:i===5?negative:i===6&&(Number(row.runningBalance)<0?negative:positive)):
-        i===8?(row.direction==="OUT"?negative:row.direction==="IN"?positive:""):"";
+      const shade=book?(i===4?financialTone(Number(row.debitCash),"incoming"):i===5?financialTone(Number(row.creditCash),"outgoing"):i===6?"financial-neutral":""):
+        i===8?financialTone(Number(row.amount),row.direction==="OUT"?"outgoing":row.direction==="IN"?"incoming":"neutral"):"";
       const sale = row.category==="discountGiven" || (row.direction==="IN" && row.category!=="discountReceived");
       const invoice = !paper&&!book&&i===5&&row.invoiceId&&can(sale?"sales:view":"purchases:view");
       return <td key={i} className={(numeric?"text-end tabular-nums ":"")+(shade||"")}>{invoice?<Link className={link} href={base+(sale?"/sales/entries/":"/purchases/entries/")+row.invoiceId}>{v}</Link>:v}</td>;
@@ -699,6 +907,7 @@ function TransactionReport({owner,view,partyId,initialSearch}:{owner:boolean;vie
       {query.data&&direction&&<div className="entry-panel flex flex-wrap gap-3 p-3 text-xs">{query.data.groups.map(group=><p key={group.category}>{tr(group.category)} <strong className={direction==="IN"?positive:negative}>{money(group.amount)}</strong></p>)}</div>}
       {book&&<p className="text-xs">{t("finRecordedBalance")}</p>}
       <div className="flex flex-wrap justify-end gap-2">
+        <button className={button} disabled={busy||!query.data} onClick={()=>void exportReport("xlsx")}>Download Excel</button>
         <button className={button} disabled={busy||!query.data} onClick={()=>void exportReport("csv")}>{t("partyExport")}</button>
         <button className={button} disabled={busy||!query.data} onClick={()=>void exportReport("print")}>{t("ledgerPrint")}</button>
       </div>
@@ -707,6 +916,7 @@ function TransactionReport({owner,view,partyId,initialSearch}:{owner:boolean;vie
       {query.data&&<Pager page={page} count={query.data.totals.count} size={query.data.pageSize} go={setPage}/>}
     </section>
     {print&&<section className="hidden space-y-2 print:block">
+      <BrandLogo variant="icon" className="h-9 w-9"/>
       <p>{t("ledgerFrom")} {filters.from??"—"} · {t("ledgerTo")} {filters.to??"—"}</p>
       {metrics(print)}{table(print,true)}
     </section>}

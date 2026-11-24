@@ -8,7 +8,7 @@ import { requireEditVerification } from "./edit-verification.routes.js";
 import { sendError,sendSuccess } from "../utils/response.js";
 import { ConflictError } from "../utils/errors.js";
 import { lockMasterBusiness } from "../services/master-lock.js";
-import { assertAdvanceBalances,auditVoucher,canFinance,duesSource,indiaDay,postVoucher,voucherInput } from "../services/finance.service.js";
+import { assertAdvanceBalances,assertInvoiceCashBalances,auditVoucher,canFinance,duesSource,indiaDay,postVoucher,voucherInput } from "../services/finance.service.js";
 
 const uuid=z.string().uuid();
 const view=requirePermission("accounting:view");
@@ -65,7 +65,10 @@ export async function financeRoutes(app:FastifyInstance) {
   });
   app.post("/finance/vouchers",{preHandler:[view,requirePermission("accounting:create")]},async(req,reply)=>{
     const f=voucherInput.safeParse(req.body);
-    if(!f.success)return sendError(reply,"Check all voucher fields and enter positive amounts with up to two decimal places.",400);
+    if(!f.success){
+      const path=f.error.issues[0]?.path??[];
+      return sendError(reply,"Check the highlighted voucher field.",400,"VALIDATION_ERROR",{reason:path.at(-1)==="amount"?"amount":path[0]==="date"?"date":"fields",row:path[0]==="lines"?path[1]:undefined});
+    }
     return sendSuccess(reply,await postVoucher(actor(req.userSession!),f.data),"Voucher recorded",201);
   });
   app.patch<{Params:{id:string}}>("/finance/vouchers/:id",{preHandler:[view,requirePermission("accounting:edit"),requireEditVerification]},async(req,reply)=>{
@@ -81,20 +84,21 @@ export async function financeRoutes(app:FastifyInstance) {
       if(!old)throw new ConflictError("Voucher not found.");
       if(old.cancelledAt)return old;
       const current=await tx.financeVoucher.update({where:{id:old.id},data:{cancelledAt:new Date()},include:{lines:{where:{supersededAt:null}}}});
+      await assertInvoiceCashBalances(tx,auth.businessId,old.lines);
       await assertAdvanceBalances(tx,auth.businessId,old.lines.flatMap(line=>line.partyId?[line.partyId]:[]));
       await auditVoucher(tx,auth,old.id,"cancel_voucher",old,current);
       return current;
     }));
   });
   app.get("/finance/outstanding",{preHandler:view},async(req,reply)=>{
-    const f=z.object({direction:z.enum(["IN","OUT"]),q:text,partyId:uuid.optional(),invoiceId:uuid.optional(),editing:uuid.optional(),group:z.literal("party").optional(),page,limit:z.coerce.number().int().min(1).max(40).default(20)}).safeParse(req.query);
+    const f=z.object({direction:z.enum(["IN","OUT"]),q:text,partyId:uuid.optional(),invoiceId:uuid.optional(),editing:uuid.optional(),includePaid:z.literal("true").optional(),group:z.literal("party").optional(),page,limit:z.coerce.number().int().min(1).max(40).default(20)}).safeParse(req.query);
     if(!f.success)return sendError(reply,"Invalid invoice filters.",400);
     const auth=actor(req.userSession!);
     const d=f.data;
     if(!canFinance(auth,d.direction==="IN"?"sales:view":"purchases:view"))return sendError(reply,"Invoice view permission is required.",403);
     const source=duesSource(d.direction,auth.businessId,d.editing,d.invoiceId,d.partyId?[d.partyId]:undefined);
     const pattern="%"+d.q+"%";
-    const filters=Prisma.sql`outstanding>0
+    const filters=Prisma.sql`(outstanding>0 ${d.includePaid&&!d.group?Prisma.sql`OR cashPaid>0`:Prisma.empty})
       ${d.partyId?Prisma.sql`AND partyId=${d.partyId}`:Prisma.empty}
       ${d.q?Prisma.sql`AND (partyName LIKE ${pattern} OR CAST(serial AS CHAR)=${d.q.replace(/^#/,"")})`:Prisma.empty}`;
     if(d.group==="party"){
@@ -167,7 +171,7 @@ export async function financeRoutes(app:FastifyInstance) {
       WHERE v.business_id=${b} AND v.cancelled_at IS NULL AND l.superseded_at IS NULL`;
     const kind= d.report==="income" ? Prisma.sql`AND credit LIKE 'INCOME:%'` :
       d.report==="expense" ? Prisma.sql`AND debit LIKE 'EXPENSE:%'` : Prisma.empty;
-    const bookScope = Prisma.sql`(debitCash>0 OR creditCash>0)`;
+    const bookScope = Prisma.sql`(debitCash<>0 OR creditCash<>0)`;
     const voucherCode=/^([RP])-(\d{1,9})$/i.exec(d.q??"");
     const search=d.q?(voucherCode
       ? Prisma.sql`AND number=${Number(voucherCode[2])} AND direction=${voucherCode[1].toUpperCase()==="R"?"IN":"OUT"}`

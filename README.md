@@ -187,9 +187,9 @@ erDiagram
 
 ---
 
-## ⚡ Database Migrations & Patches (001–013)
+## ⚡ Database Migrations & Patches (001–016)
 
-The backend incorporates 13 incremental database SQL patches applied sequentially on top of the initial Prisma migrations:
+The backend incorporates 16 incremental database SQL patches applied sequentially on top of the initial Prisma migrations:
 
 | Patch | Name | Description & Impact |
 | :--- | :--- | :--- |
@@ -206,6 +206,9 @@ The backend incorporates 13 incremental database SQL patches applied sequentiall
 | **011** | `011-business-setup.sql` | Adds business branding, configuration, and data backup / restore metadata tables. |
 | **012** | `012-billing-invoice-numbers.sql` | Adds atomic `sale_invoice_counter` and `purchase_invoice_counter` generating unique sequential invoice numbers in format `[CODE]-SALE-[YEAR]-[SEQUENCE]`. |
 | **013** | `013-bulk-sale-jobs.sql` | Implements `bulk_sale_jobs` asynchronous batch processing table for large-scale bulk sale sessions with lease-based recovery and idempotency. |
+| **014** | `014-contact-types.sql` | Extends contact types with normalized classifications for trade partners. |
+| **015** | `015-annual-maintenance.sql` | Adds Annual Maintenance Contract (AMC) tracking, license expiry dates, and graceful platform maintenance banner controls. |
+| **016** | `016-instructions-acknowledgement.sql` | Introduces operational instructions gate and user acknowledgement tracking for accounting compliance. |
 
 ---
 
@@ -220,7 +223,7 @@ Enter multiple customers and their purchased commodities in **ONE common Sale En
 * **Asynchronous Progress Updates**: Background batch worker processes large groups (up to 1,000+ buyers) with live progress bar and retry for failed items.
 * **Individual PDF & Bulk ZIP**: Download individual A4 invoice PDFs, a consolidated ZIP file containing separate PDFs for each buyer, or trigger print with automated page breaks.
 
-### 1. Dual Unit & Pricing Basis (Quantity vs. Weight)
+### 2. Dual Unit & Pricing Basis (Quantity vs. Weight)
 In produce wholesale, items are received in packages (Crates/Boxes) but can be sold either:
 * **Per Quantity (`per = 'Q'`)**: The invoice row total equals `(Quantity * Rate) - Less`.
 * **Per Weight (`per = 'W'`)**: The invoice row total equals `(Weight * Rate) - Less`.

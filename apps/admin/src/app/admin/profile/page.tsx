@@ -163,10 +163,10 @@ export default function AdminProfilePage() {
           <div>
             <h1 className="text-xl sm:text-2xl font-bold text-[#123D63] flex items-center gap-2">
               <UserCheck className="h-5 w-5 text-[#2675C5]" />
-              Platform Administrator Profile
+              Admin profile &amp; settings
              <AdminHelp topic="profile"/></h1>
             <p className="text-xs text-[#5A738E]">
-              Manage your personal credentials, contact info, and security preferences
+              Update your profile, contact details, and password.
             </p>
           </div>
         </div>

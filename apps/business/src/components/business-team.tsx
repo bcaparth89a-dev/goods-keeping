@@ -1,15 +1,17 @@
 "use client";
 
 import Link from "next/link";
+import { z } from "zod";
 import { useSearchParams } from "next/navigation";
 import { useQuery,useQueryClient } from "@tanstack/react-query";
-import { useState,type FormEvent,type ReactNode } from "react";
+import { useId,useRef,useState,type FormEvent,type ReactNode } from "react";
 import { PasswordAccount } from "@/shared/password-account";
 import { LocalSearchInput } from "@/components/search-suggestions";
 import { ApiError,apiRequest } from "@/lib/api-client";
 import { useLanguage } from "@/components/language-selector";
 import { useEditVerification } from "@/components/edit-verification";
 import { tabNames } from "@/lib/business-tabs";
+import { useFormValidation } from "@/lib/use-form-validation";
 import type { Message } from "@/lib/i18n";
 
 type Person={id:string; name:string;loginId:string;email:string|null;phone:string|null;createdAt:string;lastLogin:string|null;isActive:boolean;tabs:string[]};
@@ -23,8 +25,23 @@ async function api<T>(path:string,method="GET",body?:unknown) {
   const result=await apiRequest<T>(path,{method,...(body!==undefined&&{body:JSON.stringify(body)})});
   return result.data as T;
 }
-const errorKey=(error:unknown):Message=>error instanceof ApiError?error.statusCode===409?"teamDuplicate":error.statusCode===403?"teamWrongPassword":"teamInvalid":"teamInvalid";
+const errorKey=(error:unknown):Message=>error instanceof ApiError?error.code==="DUPLICATE_EMAIL"?"teamDuplicateEmail":error.code==="DUPLICATE_LOGIN_ID"?"teamDuplicateLogin":error.code==="BAD_CURRENT_PASSWORD"?"teamWrongPassword":error.statusCode===401?"teamSessionExpired":error.statusCode===403?"teamDenied":error.statusCode===409?"teamConflict":error.statusCode===0||error.statusCode===408||error.statusCode>=500?"teamSaveFailed":"teamInvalid":"teamInvalid";
 function meetsPassword(value:string){return value.length>=10&&value.length<=128&&/\p{L}/u.test(value)&&/[^\p{L}\s]/u.test(value);}
+function PasswordField({value,onChange,onBlur,invalid}:{value:string;onChange:(value:string)=>void;onBlur:()=>void;invalid:boolean}) {
+  const {t}=useLanguage();
+  const id=useId();
+  const [visible,setVisible]=useState(false);
+  return <div className="min-w-0">
+    <label className={label} htmlFor={id}>{t("teamNew")} *</label>
+    <input id={id} className={input} type={visible?"text":"password"} autoComplete="new-password"
+      aria-required maxLength={128} value={value} onChange={e=>onChange(e.target.value)} onBlur={onBlur}
+      aria-invalid={invalid||undefined} aria-describedby={id+"-rule"}/>
+    <p id={id+"-rule"} className={invalid?"mt-1 text-xs text-red-700":"mt-1 text-xs text-slate-600"}>{t("teamPasswordRule")}</p>
+    <label className="mt-2 flex items-center gap-2 text-xs">
+      <input type="checkbox" checked={visible} onChange={e=>setVisible(e.target.checked)}/>{t("showNewPasswords")}
+    </label>
+  </div>;
+}
 function date(value:string|null,lang:string){return value?new Intl.DateTimeFormat(lang,{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Kolkata"}).format(new Date(value)):"—";}
 function Alert({message}:{message?:Message}) {
   const {t}=useLanguage();
@@ -35,6 +52,33 @@ function Shell({title,children}:{title:Message;children:ReactNode}){
   return <main className="mx-auto w-full max-w-[1536px] min-w-0 space-y-3 p-3 text-sm sm:p-5"><h1 className="entry-panel p-3 text-xl font-semibold">{t(title)}</h1>{children}</main>;
 }
 const fields=[["teamName","name","text"],["teamEmail","email","email"],["mobile","phone","tel"]] as const;
+type DetailField=typeof fields[number][1]|"loginId";
+const detailRules={
+  name: {check:(value:string)=>value.length>=2&&value.length<=255,message:"teamNameInvalid"},
+  email: {check:(value:string)=>!value||(value.length<=255&&z.email().safeParse(value).success),message:"teamEmailInvalid"},
+  phone: {check:(value:string)=>value.length<=50&&/^[+\d\s()-]*$/.test(value),message:"teamPhoneInvalid"},
+  loginId: {check:(value:string)=>value.length>=3&&value.length<=100,message:"teamLoginInvalid"},
+} satisfies Record<DetailField,{check:(value:string)=>boolean;message:Message}>;
+const detailIssue=(field:DetailField,value:string)=>detailRules[field].check(value.trim())?undefined:detailRules[field].message;
+
+function DetailInput({field,title,type="text",value,onChange,validation}:{
+  field:DetailField;title:Message;type?:string;value:string;onChange:(value:string)=>void;
+  validation:{show:(field:DetailField)=>boolean;blur:(field:DetailField)=>void};
+}) {
+  const {t}=useLanguage();
+  const id=useId();
+  const error=validation.show(field)?detailIssue(field,value):undefined;
+  return <div className="min-w-0">
+    <label className={label} htmlFor={id}>{t(title)}{(field==="name"||field==="loginId")&&" *"}</label>
+    <input id={id} className={input} type={type} value={value}
+      maxLength={field==="phone"?50:field==="loginId"?100:255}
+      autoComplete={field==="phone"?"tel":field==="loginId"?"username":field}
+      aria-required={field==="name"||field==="loginId"} aria-invalid={Boolean(error)||undefined}
+      aria-describedby={error?id+"-error":undefined}
+      onChange={e=>onChange(e.target.value)} onBlur={()=>validation.blur(field)}/>
+    {error&&<p id={id+"-error"} className="mt-1 text-xs text-red-700">{t(error)}</p>}
+  </div>;
+}
 
 export function TeamPage({permissions=false}:{permissions?:boolean}){
   const {t,language}=useLanguage();
@@ -47,7 +91,10 @@ export function TeamPage({permissions=false}:{permissions?:boolean}){
   const [status,setStatus]=useState("all");
   const [edit,setEdit]=useState<Person|null>();
   const [reset,setReset]=useState<Person>();
-  const [showResetPassword,setShowResetPassword]=useState(false);
+  const [resetPassword,setResetPassword]=useState("");
+  const validation=useFormValidation<DetailField|"password">();
+  const resetValidation=useFormValidation<"password">();
+  const mutationInFlight=useRef(false);
   const [view,setView]=useState<Person>();
   const [form,setForm]=useState(empty);
   const [issue,setIssue]=useState<Message>();
@@ -60,26 +107,32 @@ export function TeamPage({permissions=false}:{permissions?:boolean}){
   const rows=(people.data??[]).filter(p=>(status==="all"||(p.isActive===(status==="active")))&&
     [p.name,p.email,p.phone,p.loginId].some(v=>v?.toLowerCase().includes(filter.trim().toLowerCase())));
   function editPerson(person:Person|null){
-    setIssue(undefined);setEdit(person);setReset(undefined);setView(undefined);
+    validation.reset();setIssue(undefined);setEdit(person);setReset(undefined);setView(undefined);
     setForm(person?{...empty,name:person.name,email:person.email??"",phone:person.phone??"",loginId:person.loginId}:empty);
   }
   async function mutate(run:()=>Promise<unknown>,done?:()=>void){
-    if(busy)return;
+    if(mutationInFlight.current)return;
+    mutationInFlight.current=true;
     setBusy(true);setIssue(undefined);
     try{await run();await client.invalidateQueries({queryKey:["business-team"]});setIssue("teamSaved");done?.();}
-    catch(error){setIssue(error instanceof ApiError&&error.statusCode===409?"teamDuplicate":"teamInvalid");}
-    finally{setBusy(false);}
+    catch(error){setIssue(errorKey(error));}
+    finally{mutationInFlight.current=false;setBusy(false);}
   }
   const change=(field:keyof typeof form,value:string)=>setForm(row=>({...row,[field]:value}));
   const submit=(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault();
-    if(!edit&&!meetsPassword(form.password)){setIssue("teamPasswordRule");return;}
+    validation.submit();
+    setIssue(undefined);
+    if(fields.some(([,field])=>detailIssue(field,form[field])))return;
+    if(!edit&&(detailIssue("loginId",form.loginId)||!meetsPassword(form.password)))return;
     void mutate(()=>api("/business/partners"+(edit?"/"+edit.id:""),edit?"PUT":"POST",edit?{name:form.name,email:form.email,phone:form.phone}:form),()=>{setEdit(undefined);setForm(empty);});
   };
   const saveReset=(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault();
-    const password=String(new FormData(e.currentTarget).get("newPassword")??"");
-    if(!reset||!meetsPassword(password)){setIssue("teamPasswordRule");return;}
+    resetValidation.submit();
+    setIssue(undefined);
+    if(!reset||!meetsPassword(resetPassword))return;
+    const password=resetPassword;
     if(!window.confirm(t("teamConfirm")))return;
     const id=reset.id;
     void verify(()=>mutate(()=>api("/business/partners/"+id+"/reset-password","POST",{password}),()=>{setReset(undefined);setForm(empty);}));
@@ -95,18 +148,16 @@ export function TeamPage({permissions=false}:{permissions?:boolean}){
       {!permissions&&<button className={primary+" ms-auto"} type="button" onClick={()=>editPerson(null)}>{t("teamAdd")}</button>}
     </div>
     <Alert message={issue}/>
-    {edit!==undefined&&<form className="entry-panel grid gap-3 p-3 sm:grid-cols-3" onSubmit={submit}>
-      {fields.map(([key,field,type])=><label className={label} key={field}>{t(key)}<input className={input} type={type} required={field==="name"} value={form[field]} onChange={e=>change(field,e.target.value)}/></label>)}
-      {!edit&&<><label className={label}>{t("teamLogin")}<input className={input} value={form.loginId} minLength={3} required onChange={e=>change("loginId",e.target.value)}/></label>
-        <label className={label}>{t("teamNew")}<input className={input} type="password" autoComplete="new-password" required value={form.password} onChange={e=>change("password",e.target.value)}/></label></>}
-      <div className="flex items-end gap-2"><button className={primary} disabled={busy}>{t("save")}</button><button type="button" className={button} onClick={()=>{setEdit(undefined);setForm(empty);}}>{t("cancel")}</button></div>
+    {edit!==undefined&&<form noValidate method="post" className="entry-panel grid gap-3 p-3 sm:grid-cols-3" onSubmit={submit}>
+      {fields.map(([key,field,type])=><DetailInput key={field} title={key} field={field} type={type} value={form[field]} onChange={value=>change(field,value)} validation={validation}/>)}
+      {!edit&&<><DetailInput title="teamLogin" field="loginId" value={form.loginId} onChange={value=>change("loginId",value)} validation={validation}/>
+        <PasswordField value={form.password} onChange={value=>change("password",value)} onBlur={()=>validation.blur("password")} invalid={validation.show("password")&&!meetsPassword(form.password)}/></>}
+      <div className="flex items-end gap-2"><button className={primary} disabled={busy}>{t(busy?"saving":"save")}</button><button type="button" className={button} onClick={()=>{setEdit(undefined);setForm(empty);}}>{t("cancel")}</button></div>
     </form>}
-    {reset&&<form method="post" key={reset.id} className="entry-panel flex flex-wrap items-end gap-2 p-3" onSubmit={saveReset}>
+    {reset&&<form noValidate method="post" key={reset.id} className="entry-panel flex flex-wrap items-end gap-2 p-3" onSubmit={saveReset}>
       <strong className="w-full">{t("teamReset")} · {reset.name}</strong>
-      <label className={label}>{t("teamNew")}<input className={input} name="newPassword" type={showResetPassword?"text":"password"} autoComplete="new-password" required/></label>
-      <label className="flex gap-2 text-xs"><input type="checkbox" checked={showResetPassword} onChange={e=>setShowResetPassword(e.target.checked)}/>{t("showNewPasswords")}</label>
-      <button className={primary} disabled={busy}>{t("teamReset")}</button><button type="button" className={button} onClick={()=>{setReset(undefined);setForm(empty);}}>{t("cancel")}</button>
-      <p className="w-full text-xs">{t("teamPasswordRule")}</p>
+      <PasswordField value={resetPassword} onChange={setResetPassword} onBlur={()=>resetValidation.blur("password")} invalid={resetValidation.show("password")&&!meetsPassword(resetPassword)}/>
+      <button className={primary} disabled={busy}>{t(busy?"saving":"teamReset")}</button><button type="button" className={button} onClick={()=>{setReset(undefined);setForm(empty);}}>{t("cancel")}</button>
     </form>}
     {view&&<div className="entry-panel flex flex-wrap items-center gap-3 p-3"><strong>{view.name}</strong><span>{view.loginId}</span><span>{view.email}</span><span>{view.phone}</span>
       <button className={button} type="button" onClick={()=>setView(undefined)}>{t("close")}</button></div>}
@@ -123,13 +174,13 @@ export function TeamPage({permissions=false}:{permissions?:boolean}){
                 <button type="button" className={button} onClick={()=>setView(p)}>{t("viewMaster")}</button>
                 <button type="button" className={button} onClick={()=>editPerson(p)}>{t("editMaster")}</button>
                 <Link className={button} href={"/owner/permissions?partner="+p.id}>{t("teamTabs")}</Link>
-                <button type="button" className={button} onClick={()=>{setReset(p);setShowResetPassword(false);setEdit(undefined);setForm(empty);setIssue(undefined);}}>{t("teamReset")}</button>
+                <button type="button" className={button} onClick={()=>{setReset(p);setResetPassword("");resetValidation.reset();setEdit(undefined);setForm(empty);setIssue(undefined);}}>{t("teamReset")}</button>
                 <button type="button" className={button} disabled={busy} onClick={()=>{if(window.confirm(t("teamConfirm")))void mutate(()=>api("/business/partners/"+p.id+"/status","PATCH",{isActive:!p.isActive}));}}>{t(p.isActive?"teamDeactivate":"teamActivate")}</button>
                 <button type="button" className={button+" text-red-700"} disabled={busy} onClick={()=>{if(window.confirm(t("teamConfirm")))void mutate(()=>api("/business/partners/"+p.id,"DELETE"));}}>{t("teamDelete")}</button>
               </div>
             </details>}</td>
         </tr>)}
-        {!rows.length&&<tr><td colSpan={8} className="text-center">{t(people.isPending?"ledgerLoading":people.isError?"ledgerLoadError":"ledgerEmpty")}</td></tr>}</tbody>
+        {!rows.length&&<tr><td colSpan={permissions?6:8} className="text-center">{t(people.isPending?"ledgerLoading":people.isError?"ledgerLoadError":people.data?.length?"ledgerEmpty":"teamEmpty")}{people.isError&&<button type="button" className={button+" ms-2"} onClick={()=>void people.refetch()}>{t("teamRetry")}</button>}</td></tr>}</tbody>
       </table>
     </div>
     {permissions&&target&&<section className="entry-panel space-y-3 p-3">
@@ -191,42 +242,65 @@ function ProfileForm({profile,refresh}:{profile:Profile;refresh:()=>void}){
   const initial={name:profile.name,email:profile.email??"",phone:profile.phone??""};
   const [form,setForm]=useState(initial);
   const [show,setShow]=useState(false);
+  const [credentials,setCredentials]=useState({current:"",password:"",confirm:""});
+  const validation=useFormValidation<keyof typeof credentials>();
+  const detailValidation=useFormValidation<DetailField>();
+  const requestInFlight=useRef(false);
   const [issue,setIssue]=useState<Message>();
   const [busy,setBusy]=useState(false);
   async function save(e:FormEvent<HTMLFormElement>,security:boolean){
-    e.preventDefault();if(busy)return;
-    const submitted=e.currentTarget;
-    const values=security?new FormData(submitted):undefined;
-    const password=String(values?.get("password")??"");
-    if(security&&(!meetsPassword(password)||password!==values?.get("confirm"))){setIssue("teamPasswordRule");return;}
-    setBusy(true);setIssue(undefined);
+    e.preventDefault();
+    if(requestInFlight.current)return;
+    setIssue(undefined);
+    const {current,password,confirm}=credentials;
+    if(security){
+      validation.submit();
+      if(!current||!meetsPassword(password)||password!==confirm)return;
+    }else{
+      detailValidation.submit();
+      if(fields.some(([,field])=>detailIssue(field,form[field])))return;
+    }
+    requestInFlight.current=true;
+    setBusy(true);
     try{
-      if(security){await api("/business/profile/password","POST",{current:String(values?.get("current")??""),password});submitted.reset();setShow(false);}
+      if(security){await api("/business/profile/password","POST",{current,password});setCredentials({current:"",password:"",confirm:""});validation.reset();setShow(false);}
       else {await api("/business/profile","PUT",form);refresh();}
       setIssue("teamSaved");
-    }catch(error){setIssue(errorKey(error));}finally{setBusy(false);}
+    }catch(error){setIssue(errorKey(error));}finally{requestInFlight.current=false;setBusy(false);}
   }
   return <>
     <Alert message={issue}/>
-    <form className="entry-panel space-y-3 p-3" onSubmit={e=>void save(e,false)}>
+    <form noValidate className="entry-panel space-y-3 p-3" onSubmit={e=>void save(e,false)}>
       <div className="flex flex-wrap items-center gap-3">
         <div><strong className="block">{profile.business}</strong>{t(profile.role==="OWNER"?"owner":"partner")} · {t(profile.isActive?"teamActive":"teamInactive")}</div>
         <div className="text-xs">{t("teamCreated")} · {date(profile.createdAt,language)}<br/>{t("teamLastLogin")} · {date(profile.lastLogin,language)}</div>
       </div>
       <div className="grid gap-3 sm:grid-cols-3">
-        {fields.map(([key,field,type])=><label className={label} key={field}>{t(key)}<input className={input} autoComplete={field==="phone"?"tel":field} type={type} required={field==="name"} value={form[field]} onChange={e=>setForm({...form,[field]:e.target.value})}/></label>)}
+        {fields.map(([key,field,type])=><DetailInput key={field} title={key} field={field} type={type} value={form[field]} onChange={value=>setForm({...form,[field]:value})} validation={detailValidation}/>)}
       </div>
-      <button className={primary} disabled={busy}>{t("save")}</button> <button className={button} type="button" onClick={()=>{setForm(initial);setIssue(undefined);}}>{t("cancel")}</button>
+      <button className={primary} disabled={busy}>{t("save")}</button> <button className={button} type="button" onClick={()=>{setForm(initial);detailValidation.reset();setIssue(undefined);}}>{t("cancel")}</button>
     </form>
-    <form method="post" className="entry-panel space-y-3 p-3" onSubmit={e=>void save(e,true)}>
+    <form noValidate method="post" className="entry-panel space-y-3 p-3" onSubmit={e=>void save(e,true)}>
       <h2 className="font-semibold">{t("teamSecurity")}</h2>
       <PasswordAccount loginId={profile.loginId}/>
       <div className="grid gap-2 sm:grid-cols-3">
-        {([["teamCurrent","current"],["teamNew","password"],["teamConfirmPassword","confirm"]] as const).map(([key,field])=>
-          <label className={label} key={field}>{t(key)}<input className={input} name={field} required type={show&&field!=="current"?"text":"password"} autoComplete={field==="current"?"current-password":"new-password"}/></label>)}
+        <label className={label}>{t("teamCurrent")}
+          <input className={input} type="password" autoComplete="current-password" aria-required maxLength={1024}
+            value={credentials.current} onChange={e=>setCredentials({...credentials,current:e.target.value})}
+            onBlur={()=>validation.blur("current")} aria-invalid={validation.show("current")&&!credentials.current||undefined}/>
+          {validation.show("current")&&!credentials.current&&<span className="mt-1 block text-red-700">{t("teamCurrentRequired")}</span>}
+        </label>
+        <PasswordField value={credentials.password} onChange={password=>setCredentials({...credentials,password})}
+          onBlur={()=>validation.blur("password")} invalid={validation.show("password")&&!meetsPassword(credentials.password)}/>
+        <label className={label}>{t("teamConfirmPassword")}
+          <input className={input} type={show?"text":"password"} autoComplete="new-password" aria-required maxLength={128}
+            value={credentials.confirm} onChange={e=>setCredentials({...credentials,confirm:e.target.value})}
+            onBlur={()=>validation.blur("confirm")} aria-invalid={validation.show("confirm")&&(!credentials.confirm||credentials.password!==credentials.confirm)||undefined}/>
+          {validation.show("confirm")&&(!credentials.confirm||credentials.password!==credentials.confirm)&&<span className="mt-1 block text-red-700">{t("teamConfirmMismatch")}</span>}
+        </label>
       </div>
-      <label className="flex gap-2 text-xs"><input type="checkbox" checked={show} onChange={e=>setShow(e.target.checked)}/>{t("showNewPasswords")}</label>
-      <p className="text-xs">{t("teamPasswordRule")}</p><button className={primary} disabled={busy}>{t("save")}</button>
+      <label className="flex gap-2 text-xs"><input type="checkbox" checked={show} onChange={e=>setShow(e.target.checked)}/>{t("teamShowConfirmation")}</label>
+      <button className={primary} disabled={busy}>{t(busy?"saving":"save")}</button>
     </form>
   </>;
 }

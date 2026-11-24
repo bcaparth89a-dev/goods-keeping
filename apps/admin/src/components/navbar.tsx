@@ -1,175 +1,93 @@
 "use client";
+import { BrandLogo } from "@help/brand-logo";
 
-import { useState } from "react";
+import { useEffect,useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import {
-  LayoutDashboard,
-  Building2,
-  Users,
-  UserCheck,
-  Menu,
-  X,
-} from "lucide-react";
-import { AdminArrowNavigationHelp } from "@/components/help-icon";
+import { Activity, Bell, Building2, ChartNoAxesCombined, ChevronDown, ClipboardList, DatabaseBackup, CalendarClock, Network, LayoutDashboard, Menu, Settings, ShieldCheck, UserRound, Users, Workflow } from "lucide-react";
+import { AdminArrowNavigationHelp, AdminHelpLanguage } from "@/components/help-icon";
 import { AdminGlobalSearch } from "@/components/search-suggestions";
 import { LogoutButton } from "@/components/logout-button";
+import "@help/workspace-shell.css";
 
-interface AdminNavbarProps {
-  user?: {
-    name: string;
-    role: string;
-    email?: string | null;
-  } | null;
-}
+const sections = [
+  {href:"/admin/dashboard",label:"Dashboard",icon:LayoutDashboard},
+  {href:"/admin/businesses",label:"Businesses",icon:Building2},
+  {href:"/admin/users",label:"Users",icon:Users},
+  {href:"/admin/partners",label:"Accounting Partners",icon:UserRound},
+  {href:"/admin/analytics",label:"Business Analytics",icon:ChartNoAxesCombined},
+  {href:"/admin/reports",label:"Reports",icon:ClipboardList},
+  {href:"/admin/activities",label:"Activity Logs",icon:Activity},
+];
+const businessTools = [
+  {href:"/admin/hierarchy",label:"Business Hierarchy",icon:Network},
+  {href:"/admin/maintenance",label:"Annual Maintenance",icon:CalendarClock},
+];
+const operations = [
+  {href:"/admin/setup",label:"Business Setup & Migration",icon:Workflow},
+  {href:"/admin/backup",label:"Backup & Restore",icon:DatabaseBackup},
+  {href:"/admin/permissions",label:"Tab Permissions",icon:ShieldCheck},
+  {href:"/admin/profile",label:"Admin Profile & Settings",icon:Settings},
+];
+const notifications = {href:"/admin/notifications",label:"Notifications",icon:Bell};
 
-export function AdminNavbar({ user }: AdminNavbarProps) {
-  const pathname = usePathname();
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  const navLinks = [
-    {
-      name: "Dashboard",
-      href: "/admin/dashboard",
-      icon: LayoutDashboard,
-      isActive: pathname === "/admin/dashboard",
-    },
-    {
-      name: "Businesses",
-      href: "/admin/businesses",
-      icon: Building2,
-      isActive: pathname.startsWith("/admin/businesses"),
-    },
-    {
-      name: "Users",
-      href: "/admin/users",
-      icon: Users,
-      isActive: pathname.startsWith("/admin/users"),
-    },
-    {
-      name: "Profile",
-      href: "/admin/profile",
-      icon: UserCheck,
-      isActive: pathname.startsWith("/admin/profile"),
-    },
-  ];
-
-  return (
-    <header className="sticky top-0 z-40 w-full bg-white border-b border-[#E0EBF7] shadow-[0_2px_12px_rgba(18,61,99,0.04)]">
-      <div className="max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-        {/* LEFT: Logo & Platform Admin Context */}
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
-            className="lg:hidden p-2 rounded-lg text-[#123D63] hover:bg-[#D9EEFF]/60 transition-colors"
-            aria-label="Toggle Navigation"
-          >
-            {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
-
-          <Link href="/admin/dashboard" className="flex items-center gap-3 group">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#2675C5] to-[#123D63] text-white font-bold text-lg shadow-md shadow-[#2675C5]/20 group-hover:scale-105 transition-transform">
-              GK
+export function AdminNavbar({user,children}: {
+  user?:{name:string;role:string;email?:string|null}|null; children:React.ReactNode;
+}) {
+  const path=usePathname();
+  const header=useRef<HTMLElement>(null);
+  const name=user?.name??"Platform Admin";
+  const active=(href:string)=>path===href||path.startsWith(href+"/");
+  const current=[...sections,...businessTools,...operations,notifications].find(item=>active(item.href));
+  function closeMenus(){header.current?.querySelectorAll("details[open]").forEach(menu=>menu.removeAttribute("open"));}
+  useEffect(()=>{
+    function dismiss(event:PointerEvent){if(!header.current?.contains(event.target as Node))closeMenus();}
+    function escape(event:KeyboardEvent){if(event.key==="Escape")closeMenus();}
+    document.addEventListener("pointerdown",dismiss);
+    document.addEventListener("keydown",escape);
+    return ()=>{document.removeEventListener("pointerdown",dismiss);document.removeEventListener("keydown",escape);};
+  },[]);
+  const item=(entry:typeof sections[number])=><Link key={entry.href} href={entry.href} onClick={closeMenus}
+    aria-current={active(entry.href)?"page":undefined}><entry.icon size={16} aria-hidden/>{entry.label}</Link>;
+  return <div className="gk-workspace admin-workspace">
+    <a href="#admin-content" className="sr-only focus:not-sr-only">Skip to content</a>
+    <header ref={header} className="admin-header">
+      <div className="admin-top">
+        <Link href="/admin/dashboard" className="admin-brand" onClick={closeMenus}>
+          <BrandLogo variant="icon" className="h-10 w-10 shrink-0 rounded-lg bg-white" decorative/><div><strong>Goods Keeping</strong><small>Platform administration</small></div>
+        </Link>
+        <div className="admin-actions">
+          <AdminGlobalSearch/>
+          <Link href={notifications.href} aria-label="Notifications" title="Notifications" className="gk-icon-button" aria-current={active(notifications.href)?"page":undefined}><Bell size={17}/></Link>
+          <div className="admin-help"><AdminHelpLanguage/><AdminArrowNavigationHelp/></div>
+          <details className="gk-menu">
+            <summary className="gk-profile-button admin-profile" aria-label={name}><span aria-hidden>{name[0]?.toUpperCase()??"A"}</span>
+              <strong>{name}</strong><ChevronDown size={14} aria-hidden/></summary>
+            <div className="gk-menu-panel">
+              <strong>{name}</strong><p>Platform Admin</p>
+              <Link href="/admin/profile" onClick={closeMenus}>Profile & settings</Link>
+              <LogoutButton showText className="gk-icon-button w-full text-sm"/>
             </div>
-            <div className="hidden sm:block">
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-[#123D63] text-base tracking-tight group-hover:text-[#2675C5] transition-colors">
-                  Goods Keeping
-                </span>
-                <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-[#D9EEFF] text-[#2675C5] border border-[#2675C5]/20">
-                  Admin
-                </span>
-              </div>
-              <span className="text-xs text-[#5A738E] block">
-                Multi-Tenant Administration
-              </span>
-            </div>
-          </Link>
-        </div>
-
-        {/* CENTER: Dedicated 4 Core Modules */}
-        <nav className="hidden lg:flex items-center justify-center gap-1.5 flex-1 max-w-xl">
-          {navLinks.map((item) => {
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`px-4 py-2 text-xs font-semibold rounded-xl transition-all flex items-center gap-2 ${
-                  item.isActive
-                    ? "text-[#2675C5] bg-[#EDF6FD] shadow-2xs font-bold border border-[#D9EEFF]"
-                    : "text-[#123D63] hover:text-[#2675C5] hover:bg-[#F5F9FD]"
-                }`}
-              >
-                <Icon className={`h-4 w-4 ${item.isActive ? "text-[#2675C5]" : "text-[#5A738E]"}`} />
-                <span>{item.name}</span>
-              </Link>
-            );
-          })}
-        </nav>
-
-        {/* RIGHT: Admin Badge & Logout */}
-        <div className="flex items-center gap-3 shrink-0">
-          <AdminGlobalSearch />
-          <AdminArrowNavigationHelp/>
-          <Link
-            href="/admin/profile"
-            className="hidden sm:flex items-center gap-2.5 px-3 py-1.5 rounded-xl border border-[#E0EBF7] bg-[#F5F9FD] hover:bg-[#D9EEFF]/40 transition-colors"
-          >
-            <div className="h-7 w-7 rounded-lg bg-gradient-to-tr from-[#2675C5] to-[#123D63] text-white flex items-center justify-center font-bold text-xs shadow-2xs">
-              {user?.name ? user.name.charAt(0).toUpperCase() : "A"}
-            </div>
-            <div className="text-left">
-              <span className="block text-xs font-semibold text-[#123D63] leading-none">
-                {user?.name || "Platform Admin"}
-              </span>
-              <span className="text-[10px] uppercase font-bold text-[#2675C5] tracking-wider">
-                Platform Admin
-              </span>
-            </div>
-          </Link>
-
-          <LogoutButton
-            showText={true}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 text-xs font-semibold transition-colors shadow-2xs"
-          />
+          </details>
+          <details className="admin-mobile">
+            <summary className="gk-icon-button" aria-label="Open navigation"><Menu size={20}/></summary>
+            <nav aria-label="Mobile navigation" className="admin-mobile-links">{[...sections,...businessTools,...operations,notifications].map(item)}</nav>
+          </details>
         </div>
       </div>
-
-      {/* MOBILE EXPANDABLE MENU: Exactly 5 items */}
-      {mobileMenuOpen && (
-        <div data-arrow-actions className="lg:hidden border-t border-[#E0EBF7] bg-white px-4 py-4 space-y-2 animate-in fade-in duration-150 shadow-xl">
-          {navLinks.map((item) => {
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={() => setMobileMenuOpen(false)}
-                className={`flex items-center gap-2.5 p-2.5 rounded-xl text-xs font-semibold transition-colors ${
-                  item.isActive
-                    ? "bg-[#EDF6FD] text-[#2675C5] font-bold"
-                    : "text-[#123D63] hover:bg-[#F5F9FD]"
-                }`}
-              >
-                <Icon className="h-4 w-4 text-[#2675C5]" />
-                <span>{item.name}</span>
-              </Link>
-            );
-          })}
-
-          <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-            <span className="text-xs text-[#5A738E] font-medium truncate max-w-[180px]">
-              {user?.name || "Platform Admin"}
-            </span>
-            <LogoutButton
-              showText={true}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-50 text-red-600 text-xs font-semibold"
-            />
-          </div>
-        </div>
-      )}
+      <nav aria-label="Main navigation" className="admin-nav">
+        {sections.map(item)}
+        <div className="admin-feature-tabs">{businessTools.map(item)}</div>
+        <details className="admin-more">
+          <summary data-active={operations.some(entry=>active(entry.href))}>Operations <ChevronDown size={14}/></summary>
+          <div>{operations.map(item)}</div>
+        </details>
+      </nav>
+      <nav className="admin-compact-tabs" aria-label="Business tools">{businessTools.map(item)}</nav>
     </header>
-  );
+    <div id="admin-content" className="admin-content-frame">
+      {current&&<nav aria-label="Breadcrumb" className="admin-breadcrumb"><Link href="/admin/dashboard">Admin</Link><span aria-hidden>/</span><span>{current.label}</span></nav>}
+      {children}
+    </div>
+  </div>;
 }

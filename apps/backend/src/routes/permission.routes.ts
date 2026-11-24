@@ -1,5 +1,7 @@
+import { businessPassword } from "../utils/business-password.js";
 import { assignedTabs } from "../config/business-tabs.js";
 import { resolveEffectivePermissions } from "../services/session.service.js";
+import { Prisma } from "@prisma/client";
 import { FastifyInstance } from "fastify";
 import { z } from "zod";
 import argon2 from "argon2";
@@ -16,7 +18,7 @@ const addPartnerSchema = z.object({
   loginId: z.string().trim().min(3).max(100),
   email: z.string().trim().email().max(255).optional().or(z.literal("")),
   phone: z.string().trim().max(50).regex(/^[+\d\s()-]*$/).optional(),
-  password: z.string().min(10).max(128).regex(/[A-Za-z\p{L}]/u).regex(/[^\p{L}\s]/u),
+  password: businessPassword,
 });
 
 const updatePartnerSchema = z.object({
@@ -33,6 +35,13 @@ const updatePermissionsSchema = z.object({
     })
   ),
 });
+
+function duplicatePartnerCode(error: unknown) {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") return;
+  const target = String(error.meta?.target ?? "");
+  if (target.includes("email")) return "DUPLICATE_EMAIL";
+  if (/login_?id/i.test(target)) return "DUPLICATE_LOGIN_ID";
+}
 
 export async function permissionRoutes(fastify: FastifyInstance) {
   // All permission routes require authenticated business context
@@ -147,14 +156,14 @@ export async function permissionRoutes(fastify: FastifyInstance) {
     // Check unique loginId
     const existingLogin = await prisma.user.findFirst({ where: { OR:[{loginId:data.loginId},{email:data.loginId}] } });
     if (existingLogin) {
-      return sendError(reply, `Login ID '${data.loginId}' is already in use.`, 409, "DUPLICATE_LOGIN_ID");
+      return sendError(reply, "This login ID is already in use.", 409, "DUPLICATE_LOGIN_ID");
     }
 
     // Check unique email if provided
     if (data.email) {
       const existingEmail = await prisma.user.findFirst({ where: { OR:[{email:data.email},{loginId:data.email}] } });
       if (existingEmail) {
-        return sendError(reply, `Email '${data.email}' is already in use by another user.`, 409, "DUPLICATE_EMAIL");
+        return sendError(reply, "This email address is already registered.", 409, "DUPLICATE_EMAIL");
       }
     }
 
@@ -171,6 +180,7 @@ export async function permissionRoutes(fastify: FastifyInstance) {
     });
 
     const newPartner = await prisma.user.create({
+      select: safePartner,
       data: {
         businessId: session.businessId!,
         loginId: data.loginId,
@@ -184,7 +194,17 @@ export async function permissionRoutes(fastify: FastifyInstance) {
           create: { roleId: partnerRole.id },
         },
       },
+    }).catch((error: unknown) => {
+      const code = duplicatePartnerCode(error);
+      if (!code) throw error;
+      return code;
     });
+    if (typeof newPartner === "string") {
+      const message = newPartner === "DUPLICATE_EMAIL"
+        ? "This email address is already registered."
+        : "This login ID is already in use.";
+      return sendError(reply, message, 409, newPartner);
+    }
 
     await recordActivity(
       {
@@ -255,7 +275,7 @@ export async function permissionRoutes(fastify: FastifyInstance) {
     if (data.email && data.email !== targetPartner.email) {
       const existingEmail = await prisma.user.findFirst({ where: {id:{not:partnerId},OR:[{email:data.email},{loginId:data.email}]} });
       if (existingEmail) {
-        return sendError(reply, `Email '${data.email}' is already in use by another user.`, 409, "DUPLICATE_EMAIL");
+        return sendError(reply, "This email address is already registered.", 409, "DUPLICATE_EMAIL");
       }
     }
 
@@ -266,7 +286,11 @@ export async function permissionRoutes(fastify: FastifyInstance) {
         ...(data.email !== undefined ? { email: data.email || null } : {}),
         ...(data.phone !== undefined ? { phone: data.phone || null } : {}),
       },
+    }).catch((error: unknown) => {
+      if (duplicatePartnerCode(error) !== "DUPLICATE_EMAIL") throw error;
+      return null;
     });
+    if (!updated) return sendError(reply, "This email address is already registered.", 409, "DUPLICATE_EMAIL");
 
     await recordActivity(
       {

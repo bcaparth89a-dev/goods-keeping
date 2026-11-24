@@ -27,6 +27,7 @@ export function apiTabs(path:string,method:string,query:unknown,body:unknown):re
     if(!isRead)return route.endsWith("/cancel")||route.endsWith("/replace")||method==="PATCH"?[tab,"edit-entries"]:[tab];
     return [tab,"edit-entries",sale?"aavak":"javak",sale?"aavak-report":"javak-report","party-ledger","goods-ledger","goods-flow","reports",...(sale?["carates" as const]:["balance-items" as const])];
   }
+  if(route==="/analytics"||route==="/analytics/access")return ["dashboard"];
   if(route.startsWith("/goods-ledger"))return ["goods-ledger"];
   if(route.startsWith("/party-ledger"))return ["party-ledger"];
   if(route.startsWith("/carates"))return ["carates"];
@@ -35,8 +36,9 @@ export function apiTabs(path:string,method:string,query:unknown,body:unknown):re
   if(route.startsWith("/inventory"))return ["inventory"];
   if(route.startsWith("/goods"))return ["goods"];
   if(route.startsWith("/contacts"))return ["contacts"];
+  if(route.startsWith("/final-accounts/"))return ["reports"];
   if(route==="/finance/dashboard")return ["reports"];
-  if(route==="/finance/report")return direction==="IN"?["aavak-report","reports","party-ledger"]:direction==="OUT"?["javak-report","reports","party-ledger"]:["reports"];
+  if(route==="/finance/report")return direction==="IN"?["aavak","aavak-report","reports","party-ledger"]:direction==="OUT"?["javak","javak-report","reports","party-ledger"]:["reports"];
   if(route==="/finance/outstanding")return direction==="IN"||direction==="OUT"?["aavak","javak","reports"]:[];
   if(route==="/finance/vouchers"&&method==="POST")return voucher==="IN"?["aavak"]:voucher==="OUT"?["javak"]:["reports"];
   if(route.startsWith("/finance/vouchers/")&&method==="PATCH")return voucher==="IN"?["aavak"]:voucher==="OUT"?["javak"]:["reports"];

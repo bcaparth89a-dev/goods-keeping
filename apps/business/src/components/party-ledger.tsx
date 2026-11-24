@@ -1,4 +1,5 @@
 "use client";
+import { BrandLogo } from "@/shared/brand-logo";
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
@@ -325,6 +326,7 @@ export function PartyProfile({ owner }: { owner: boolean }) {
       </section>
     </main>
     {printRows && <main className="party-statement-print hidden space-y-2 text-sm print:block">
+      <BrandLogo variant="icon" className="h-9 w-9"/>
       <h1 className="text-lg font-semibold">{business?.name} · {t("partyStatement")}</h1>
       <p>{printRows.contact.name} · {printRows.contact.mobile ?? dash} · {printRows.contact.address ?? dash} · <StateName value={printRows.contact.state} /></p>
       <p>{periodLabel} · {t("partyBalanceUnavailable")}</p>

@@ -1,3 +1,4 @@
+import { businessPassword } from "../utils/business-password.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { Prisma } from "@prisma/client";
 import argon2 from "argon2";
@@ -14,7 +15,7 @@ import { resolveEffectivePermissions } from "../services/session.service.js";
 const details={id:true,name:true,loginId:true,email:true,phone:true,createdAt:true,isActive:true} satisfies Prisma.UserSelect;
 const sessionSelect={createdAt:true} as const;
 const uuid=z.string().uuid();
-const password=z.string().min(10).max(128).regex(/[A-Za-z\p{L}]/u).regex(/[^\p{L}\s]/u);
+const password=businessPassword;
 const hash=(value:string)=>argon2.hash(value,{type:argon2.argon2id});
 const revoked=()=>({isRevoked:true,revokedAt:new Date(),editVerifiedAt:null,editAttempts:0,editRetryAt:null});
 const partner=(id:string,businessId:string)=>({id,businessId,isDeleted:false,userRoles:{some:{role:{name:"ACCOUNTING_PARTNER"}}}});
@@ -40,6 +41,31 @@ function audit(request:FastifyRequest,action:string,target:string,metadata?:Pris
     action,description:action.replaceAll("_"," "),entityType:"user",entityId:target,metadata,ipAddress:request.ip,
     userAgent:request.headers["user-agent"]?.slice(0,500)};
 }
+export const tabUpdateSchema=z.object({tabs:z.array(z.string().refine(tab=>Object.hasOwn(businessTabs,tab))).max(Object.keys(businessTabs).length)});
+export async function updatePartnerTabs(req:FastifyRequest,businessId:string,partnerId:string,tabs:string[]){
+  const s=req.userSession!;
+  const where={...partner(partnerId,businessId),business:{isDeleted:false}};
+  const next=[...new Set(tabs)] as BusinessTab[];
+  await prisma.$transaction(async tx=>{
+    await lockMasterBusiness(tx,businessId);
+    const target=await tx.user.findFirst({where,select:{id:true,name:true,partnerTabs:true}});
+    if(!target)throw new NotFoundError("Partner");
+    const before=assignedTabs(target.partnerTabs,await resolveEffectivePermissions(target.id,"ACCOUNTING_PARTNER",businessId,tx));
+    if (before.length===next.length&&before.every(tab=>next.includes(tab))&&target.partnerTabs!==null)return;
+    await tx.user.update({where,data:{partnerTabs:next}});
+    // Enabling a tab permits its basic reads and entry creation, while granular edit/delete grants remain separate.
+    for(const code of new Set(next.filter(tab=>!before.includes(tab)).flatMap(tab=>[...businessTabs[tab]]))){
+      const permission=await tx.permission.findUnique({where:{code}});
+      if(permission)await tx.userPermission.upsert({where:{userId_permissionId:{userId:target.id,permissionId:permission.id}},
+        create:{userId:target.id,permissionId:permission.id,businessId,isGranted:true,grantedByUserId:s.userId},
+        update:{isGranted:true,grantedByUserId:s.userId}});
+    }
+    const other=await tx.session.updateMany({where:{userId:target.id,isRevoked:false},data:revoked()});
+    await tx.auditLog.create({data:{...audit(req,"TAB_ACCESS_UPDATED",target.id,{partnerName:target.name,before:{tabs:before},after:{tabs:next},revokedSessions:other.count}),businessId}});
+  });
+  return next;
+}
+
 export async function teamRoutes(app:FastifyInstance) {
   app.addHook("preHandler",requireBusinessUser);
   app.get("/business/profile",async(req,reply)=>{
@@ -107,28 +133,9 @@ export async function teamRoutes(app:FastifyInstance) {
   });
   app.get("/business/tab-catalog",{preHandler:owner},async(_,reply)=>sendSuccess(reply,Object.keys(businessTabs)));
   app.put<{Params:{id:string}}>("/business/partners/:id/tabs",{preHandler:owner},async(req,reply)=>{
-    const f=z.object({tabs:z.array(z.string().refine(tab=>Object.hasOwn(businessTabs,tab))).max(Object.keys(businessTabs).length)}).safeParse(req.body);
+    const f=tabUpdateSchema.safeParse(req.body);
     if(!uuid.safeParse(req.params.id).success||!f.success)return sendError(reply,"Invalid tabs.",422);
-    const s=req.userSession!;
-    const where=partner(req.params.id,s.businessId!);
-    const next=[...new Set(f.data.tabs)] as BusinessTab[];
-    await prisma.$transaction(async tx=>{
-      await lockMasterBusiness(tx,s.businessId!);
-      const target=await tx.user.findFirst({where,select:{id:true,name:true,partnerTabs:true}});
-      if(!target)throw new NotFoundError("Partner");
-      const before=assignedTabs(target.partnerTabs,await resolveEffectivePermissions(target.id,"ACCOUNTING_PARTNER",s.businessId,tx));
-      if (before.length===next.length&&before.every(tab=>next.includes(tab))&&target.partnerTabs!==null)return;
-      await tx.user.update({where,data:{partnerTabs:next}});
-      // Enabling a tab permits its basic reads and entry creation, while granular edit/delete grants remain separate.
-      for(const code of new Set(next.filter(tab=>!before.includes(tab)).flatMap(tab=>[...businessTabs[tab]]))){
-        const permission=await tx.permission.findUnique({where:{code}});
-        if(permission)await tx.userPermission.upsert({where:{userId_permissionId:{userId:target.id,permissionId:permission.id}},
-          create:{userId:target.id,permissionId:permission.id,businessId:s.businessId!,isGranted:true,grantedByUserId:s.userId},
-          update:{isGranted:true,grantedByUserId:s.userId}});
-      }
-      const other=await tx.session.updateMany({where:{userId:target.id,isRevoked:false},data:revoked()});
-      await tx.auditLog.create({data:audit(req,"TAB_ACCESS_UPDATED",target.id,{partnerName:target.name,before:{tabs:before},after:{tabs:next},revokedSessions:other.count})});
-    });
+    const next=await updatePartnerTabs(req,req.userSession!.businessId!,req.params.id,f.data.tabs);
     return sendSuccess(reply,{tabs:next});
   });
 }

@@ -1,5 +1,8 @@
 "use client";
+import { InstructionsGate } from "@/components/instructions-gate";
+import { BrandLogo } from "@/shared/brand-logo";
 
+import { MaintenanceNotice } from "@/components/maintenance-notice";
 import { useEffect, useState } from "react";
 import { businessPage } from "@/lib/business-tabs";
 import { useLanguage } from "@/components/language-selector";
@@ -153,7 +156,7 @@ export default function PartnerLayout({
   if (isChecking || !isAuthorized) {
     return (
       <div className="min-h-screen bg-[#F5F9FD] flex flex-col items-center justify-center text-[#123D63] space-y-4">
-        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#2675C5]" />
+        <BrandLogo variant="icon" className="h-16 w-16 rounded-xl bg-white" />
         <p className="text-xs text-[#5A738E] font-mono tracking-wider uppercase">
           Verifying Accounting Partner Session...
         </p>
@@ -163,10 +166,12 @@ export default function PartnerLayout({
 
   return (
     <PartnerContext.Provider value={{ user, business, permissions,tabs }}>
-      <div className="min-h-screen bg-[#F5F9FD] text-[#123D63] flex flex-col">
-        <BusinessNavbar user={user} business={business} />
-        <div className="flex-1 w-full">{businessPage(pathname)==="profile"||tabs.includes(businessPage(pathname))?children:<p role="alert" className="p-6">{t("masterDenied")}</p>}</div>
-      </div>
+      <InstructionsGate key={user?.id+"."+business?.id} owner={false} landing={tabs.includes("dashboard")?"/partner/dashboard":"/partner/profile"}>
+      <BusinessNavbar user={user} business={business}>
+        {business&&user&&<MaintenanceNotice key={business.id+"."+user.id} business={business.id} user={user.id}/>}
+        {pathname==="/partner/instructions"||businessPage(pathname)==="profile"||tabs.includes(businessPage(pathname))?children:<p role="alert" className="p-6">{t("masterDenied")}</p>}
+      </BusinessNavbar>
+      </InstructionsGate>
     </PartnerContext.Provider>
   );
 }

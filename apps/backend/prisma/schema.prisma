@@ -450,6 +450,7 @@ model Contact {
   address      String?   @db.Text
   state        String?   @db.VarChar(40)
   mobile       String?   @db.VarChar(10)
+  otherType    String?   @map("other_type") @db.VarChar(80)
   type         ContactType?
   note         String?   @db.Text
   createdAt    DateTime  @default(now()) @map("created_at")
@@ -481,6 +482,8 @@ enum ContactType {
   CUSTOMER
   SUPPLIER
   BOTH
+  WORKER
+  OTHER
 }
 
 enum MasterKind {

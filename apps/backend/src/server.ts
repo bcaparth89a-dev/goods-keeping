@@ -1,5 +1,6 @@
 import { bulkSaleRoutes } from "./routes/bulk-sale.routes.js";
 import Fastify from "fastify";
+import { Prisma } from "@prisma/client";
 import cors from "@fastify/cors";
 import cookie from "@fastify/cookie";
 import { env } from "./config/env.js";
@@ -8,7 +9,10 @@ import { sendError } from "./utils/response.js";
 import { businessBackupRoutes } from "./routes/business-backup.routes.js";
 import { businessSetupRoutes } from "./routes/business-setup.routes.js";
 import { healthRoutes } from "./routes/health.routes.js";
+import { instructionsRoutes } from "./routes/instructions.routes.js";
 import { authRoutes } from "./routes/auth.routes.js";
+import { maintenanceAdminRoutes,maintenanceBusinessRoutes } from "./routes/maintenance.routes.js";
+import { adminInsightsRoutes } from "./routes/admin-insights.routes.js";
 import { adminRoutes } from "./routes/admin.routes.js";
 import { permissionRoutes } from "./routes/permission.routes.js";
 import { activityRoutes } from "./routes/activity.routes.js";
@@ -16,6 +20,8 @@ import { editVerificationRoutes } from "./routes/edit-verification.routes.js";
 import { carateRoutes } from "./routes/carate.routes.js";
 import { recordActivity } from "./services/activity.service.js";
 import { teamRoutes } from "./routes/team.routes.js";
+import { analyticsRoutes } from "./routes/analytics.routes.js";
+import { finalAccountsRoutes } from "./routes/final-accounts.routes.js";
 import { financeRoutes } from "./routes/finance.routes.js";
 import { goodsLedgerRoutes } from "./routes/goods-ledger.routes.js";
 import { searchRoutes } from "./routes/search.routes.js";
@@ -98,28 +104,50 @@ async function main() {
 
     // 3. Centralized Error Handler
     fastify.setErrorHandler((error, request, reply) => {
-      fastify.log.error(error);
-
-      if (error instanceof AppError) {
+      if (error instanceof AppError && error.statusCode < 500) {
         return sendError(reply, error.message, error.statusCode, error.code, error.details);
       }
 
-      const errObj = error as { statusCode?: number; message?: string };
-      const statusCode = errObj.statusCode || 500;
-      const message =
-        env.NODE_ENV === "production" && statusCode === 500
-          ? "An unexpected internal server error occurred."
-          : errObj.message || "An unexpected error occurred.";
+      if (error instanceof Prisma.PrismaClientKnownRequestError) {
+        if (error.code === "P2025") return sendError(reply, "The record could not be found.", 404, "NOT_FOUND");
+        if (error.code === "P2002") return sendError(reply, "A record with these details already exists.", 409, "CONFLICT");
+      }
 
-      return sendError(reply, message, statusCode, "SERVER_ERROR");
+      const failure = error instanceof Error ? error : undefined;
+      const status = failure && "statusCode" in failure ? failure.statusCode : undefined;
+      if (status === 400) return sendError(reply, "Check the request details and try again.", 400, "BAD_REQUEST");
+      if (status === 413) return sendError(reply, "This submission is too large.", 413, "PAYLOAD_TOO_LARGE");
+      if (status === 415) return sendError(reply, "This file or request format is unsupported.", 415, "UNSUPPORTED_MEDIA_TYPE");
+      if (typeof status === "number" && status >= 400 && status < 500) {
+        return sendError(reply, "The request could not be completed.", status, "REQUEST_REJECTED");
+      }
+
+      request.log.error({
+        name: failure?.name,
+        code: failure && "code" in failure ? failure.code : undefined,
+        route: request.routeOptions.url,
+        stackFrames: failure?.stack?.split("\n").filter(line => /^\s+at /.test(line)),
+      }, "API request failed");
+      if (error instanceof Prisma.PrismaClientInitializationError || status === 503) {
+        return sendError(reply, "Goods Keeping is temporarily unavailable. Please try again shortly.", 503, "SERVICE_UNAVAILABLE");
+      }
+      return sendError(reply, "We couldn't complete your request. Please try again.", 500, "SERVER_ERROR");
     });
+
+    fastify.setNotFoundHandler((_request, reply) =>
+      sendError(reply, "The requested page or operation could not be found.", 404, "NOT_FOUND")
+    );
 
     // 4. Register API Routes with /api Prefix
     await fastify.register(businessBackupRoutes, { prefix: "/api" });
     await fastify.register(businessSetupRoutes, { prefix: "/api" });
     await fastify.register(healthRoutes, { prefix: "/api" });
     await fastify.register(authRoutes, { prefix: "/api" });
+    await fastify.register(instructionsRoutes, { prefix: "/api" });
     await fastify.register(adminRoutes, { prefix: "/api" });
+    await fastify.register(adminInsightsRoutes, { prefix: "/api" });
+    await fastify.register(maintenanceAdminRoutes, { prefix: "/api" });
+    await fastify.register(maintenanceBusinessRoutes, { prefix: "/api" });
     await fastify.register(permissionRoutes, { prefix: "/api" });
     await fastify.register(activityRoutes, { prefix: "/api" });
     await fastify.register(purchaseRoutes, { prefix: "/api" });
@@ -133,6 +161,8 @@ async function main() {
     await fastify.register(carateRoutes, { prefix: "/api" });
     await fastify.register(teamRoutes, { prefix: "/api" });
     await fastify.register(financeRoutes, { prefix: "/api" });
+    await fastify.register(finalAccountsRoutes, { prefix: "/api" });
+    await fastify.register(analyticsRoutes, { prefix: "/api" });
     await fastify.register(goodsLedgerRoutes, { prefix: "/api" });
     await fastify.register(editVerificationRoutes, { prefix: "/api" });
 
@@ -155,7 +185,7 @@ async function main() {
     try {
       await runSeed();
     } catch (seedErr) {
-      fastify.log.warn({ error: seedErr }, "Seed notice: Seeding will complete on container readiness.");
+      fastify.log.warn({ name: seedErr instanceof Error ? seedErr.name : undefined }, "Database seeding did not complete.");
     }
 
     // 6. Start Server
